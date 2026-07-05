@@ -1,0 +1,6 @@
+{
+  "name": "Mohona SaaS ERP",
+  "description": "Multi-Company SaaS AI ERP system for Mohona Consortium and Mohona Tea & Co. with real-time tracking, offline mode, and Gemini AI Analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
