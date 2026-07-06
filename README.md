@@ -1,21 +1,16 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Mohona SaaS ERP (Android)
 
-# Run and deploy your AI Studio app
-
-This contains everything you need to run your app locally.
-
-View your app in AI Studio: https://ai.studio/apps/c1e7b0a0-e1af-41cf-92b4-8fa5219b98f6
+Multi-Company SaaS AI ERP system for Mohona Consortium and Mohona Tea & Co., built with Kotlin + Jetpack Compose. Currently runs on mock data (see `app/src/main/java/com/mohona/erp/data/MockRepository.kt`); a real backend and Gemini integration can be wired in later.
 
 ## Run Locally
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
-
+**Prerequisites:** [Android Studio](https://developer.android.com/studio)
 
 1. Open Android Studio
 2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
+3. Allow Android Studio to fix any incompatibilities as it imports the project
+4. Run the app on an emulator or physical device
+
+## Build an APK without Android Studio
+
+Push to this repo triggers the **Build Android APK** GitHub Actions workflow (`.github/workflows/build.yml`), which produces a downloadable debug APK artifact. See `GITHUB_ACTIONS_SETUP_BN.md` for a step-by-step (Bengali) walkthrough.
