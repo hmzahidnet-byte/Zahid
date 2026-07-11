@@ -1,0 +1,2474 @@
+import React, { useState, useEffect, useRef } from "react";
+
+// ==========================================
+// ১. লগইন পেজের কালার এবং ডেটা কনফিগারেশন
+// ==========================================
+const LOGIN_C = {
+  sky: "#2E8BC9",
+  skyTop: "#1E6FA8",
+  skyHorizon: "#8FD0E8",
+  gold: "#D4AF6A",
+  goldBright: "#F3D998",
+  goldDeep: "#8a6a30",
+  glass: "rgba(20,14,4,0.28)",
+  glassBorder: "rgba(212,175,106,0.30)",
+  textPrimary: "#FCFAF3",
+  textSecondary: "#E4EEF6",
+  success: "#3FAE7A",
+  danger: "#C4534A",
+};
+
+// বাংলাদেশের পূর্ণ প্রশাসনিক hierarchy — ৮টা Division, তার নিচে সবগুলো
+// (৬৪টা) জেলা। Market/Bazar লেভেলে প্রতিটা জেলার জন্য হাজার হাজার আসল বাজারের
+// নাম বসানো বাস্তবসম্মত না (সেটা backend geo-table থেকে আসা উচিত), তাই যে
+// ৩টা জেলায় ইতিমধ্যে ডেমো ডেটা আছে (Rangpur, Barishal, Khulna
+// Sadar) সেগুলোতে নির্দিষ্ট বাজারের নাম রাখা হলো, বাকি সব জেলায় একটা
+// default "{জেলা} Sadar Bazar" বসানো হয়েছে — placeholder হিসেবে, যাতে
+// dropdown সব জেলাতেই কাজ করে, real market তালিকা পরে backend থেকে আসবে।
+const DIVISION_DISTRICTS = {
+  Dhaka: ["Dhaka", "Faridpur", "Gazipur", "Gopalganj", "Kishoreganj", "Madaripur", "Manikganj", "Munshiganj", "Narayanganj", "Narsingdi", "Rajbari", "Shariatpur", "Tangail"],
+  Chattogram: ["Bandarban", "Brahmanbaria", "Chandpur", "Chattogram", "Cumilla", "Cox's Bazar", "Feni", "Khagrachhari", "Lakshmipur", "Noakhali", "Rangamati"],
+  Rajshahi: ["Bogura", "Joypurhat", "Naogaon", "Natore", "Chapainawabganj", "Pabna", "Rajshahi", "Sirajganj"],
+  Khulna: ["Bagerhat", "Chuadanga", "Jashore", "Jhenaidah", "Khulna", "Kushtia", "Magura", "Meherpur", "Narail", "Satkhira"],
+  Barishal: ["Barguna", "Barishal", "Bhola", "Jhalokati", "Patuakhali", "Pirojpur"],
+  Sylhet: ["Habiganj", "Moulvibazar", "Sunamganj", "Sylhet"],
+  Rangpur: ["Dinajpur", "Gaibandha", "Kurigram", "Lalmonirhat", "Nilphamari", "Panchagarh", "Rangpur", "Thakurgaon"],
+  Mymensingh: ["Jamalpur", "Mymensingh", "Netrokona", "Sherpur"],
+};
+
+const NAMED_MARKETS = {
+  Rangpur: ["Rangpur City Bazar", "Modern More Bazar", "Station Road Bazar"],
+  Barishal: ["Barishal Notun Bazar", "Chawk Bazar", "Nathullabad Bazar"],
+  Khulna: ["Khulna New Market", "Sonadanga Bazar"],
+};
+
+const GEO_TREE = Object.fromEntries(
+  Object.entries(DIVISION_DISTRICTS).map(([division, districts]) => [
+    division,
+    Object.fromEntries(districts.map((d) => [d, NAMED_MARKETS[d] || [`${d} Sadar Bazar`]])),
+  ])
+);
+
+// প্রতিটা account-এর নিজস্ব geo assignment + personal target/achievement —
+// designation (role) ঠিক করে "কী" access পাবে, কিন্তু geo ঠিক করে "কোন
+// এলাকার ডেটা" — দুইজন ASM ভিন্ন geo হলে সম্পূর্ণ ভিন্ন ডিলার/ডেটা দেখবে।
+// ================= Employee Directory (full national coverage) =================
+// ৬৪ জেলা × SR+TSM+ASM হাতে করে লিখলে ২০০+ এন্ট্রি হয়ে যেত — অবাস্তব এবং
+// ভুল হওয়ার সম্ভাবনা বেশি। তাই geography data (DIVISION_DISTRICTS) থেকে
+// কোড দিয়ে জেনারেট করা হচ্ছে: প্রতিটা জেলায় ১ SR + ১ TSM + ১ ASM, প্রতিটা
+// division-এ ১ RSM, কয়েকটা zone-এ ১ DSM করে, তারপর জাতীয় লেভেল। এতে সত্যিই
+// সব ৬৪ জেলা কভার হয় (কোনো ফাঁক থাকে না), আর জেলা/division বদলালেও এই কোড
+// নিজে থেকেই আপডেট হয়ে যাবে — হাতে করে আর টাইপ করতে হবে না।
+// নাম placeholder ("SR — Bogura") — বাস্তব HR directory বসানোর সময় আসল নাম
+// আসবে backend থেকে। শুধু নিচের ৪টা ডেমো লগইন অ্যাকাউন্টে (যেগুলো দিয়ে এতক্ষণ
+// টেস্ট করেছেন) real name বসানো আছে।
+function buildEmployeeDirectory() {
+  const list = [];
+
+  // প্রতিটা জেলায় SR + TSM + ASM
+  Object.entries(DIVISION_DISTRICTS).forEach(([division, districts]) => {
+    districts.forEach((district) => {
+      const baseGeo = { division, district };
+      const firstMarket = (NAMED_MARKETS[district] || [`${district} Sadar Bazar`])[0];
+      list.push({
+        id: `SR-${district}`, name: `SR — ${district}`, role: "SR",
+        geo: { ...baseGeo, market: firstMarket }, geoLabel: `${district} district ▸ ${firstMarket}`,
+        target: 480000, achieved: 410000, pendingOrders: 3, dueLakh: 0.3,
+        insight: `${district} retail coverage is steady this week.`,
+      });
+      list.push({
+        id: `TSM-${district}`, name: `TSM — ${district}`, role: "TSM",
+        geo: { ...baseGeo, market: null }, geoLabel: `${district} district (all markets)`,
+        target: 2100000, achieved: 1750000, pendingOrders: 5, dueLakh: 1.1,
+        insight: `${district} district is on track this month.`,
+      });
+      list.push({
+        id: `ASM-${district}`, name: `ASM — ${district}`, role: "ASM",
+        geo: { ...baseGeo, market: null }, geoLabel: `${district} district`,
+        target: 2500000, achieved: 2000000, pendingOrders: 4, dueLakh: 1.2,
+        insight: `${district} district trending steady this week.`,
+      });
+    });
+  });
+
+  // প্রতিটা division-এ ১ RSM (সব জেলা একসাথে)
+  Object.keys(DIVISION_DISTRICTS).forEach((division) => {
+    list.push({
+      id: `RSM-${division}`, name: `RSM — ${division}`, role: "RSM",
+      geo: { division, district: null, market: null }, geoLabel: `${division} division (all districts)`,
+      target: 13000000, achieved: 10400000, pendingOrders: 15, dueLakh: 6.3,
+      insight: `${division} division is on track this month.`,
+    });
+  });
+
+  // কয়েকটা zone-এ ১ DSM করে (একাধিক division একসাথে, RSM-এর চেয়ে senior/broader)
+  const ZONES = {
+    "Northern Zone": ["Rangpur", "Rajshahi"],
+    "Southern Zone": ["Khulna", "Barishal"],
+    "Eastern Zone": ["Chattogram", "Sylhet"],
+    "Central Zone": ["Dhaka", "Mymensingh"],
+  };
+  Object.entries(ZONES).forEach(([zoneName, divisions]) => {
+    list.push({
+      id: `DSM-${zoneName.replace(/\s+/g, "")}`, name: `DSM — ${zoneName}`, role: "DSM",
+      geo: { division: null, district: null, market: null, zoneDivisions: divisions },
+      geoLabel: `${zoneName} (${divisions.join(" + ")} divisions)`,
+      target: 45000000, achieved: 36000000, pendingOrders: 34, dueLakh: 14.8,
+      insight: `${zoneName} is on track this month — ${divisions[0]} leading, ${divisions[1]} steady.`,
+    });
+  });
+
+  // জাতীয় লেভেল — সবার উপরে
+  list.push({ id: "NSM-1", name: "NSM — National", role: "NSM", geo: { division: null, district: null, market: null }, geoLabel: "All divisions (national)", target: 150000000, achieved: 128000000, pendingOrders: 62, dueLakh: 48.5, insight: "Nationally, Khulna leads at +18% vs forecast; Sylhet is the only division behind target." });
+  list.push({ id: "AGM-1", name: "AGM — HQ", role: "AGM", geo: { division: null, district: null, market: null }, geoLabel: "All divisions · HQ", target: 300000000, achieved: 261000000, pendingOrders: 88, dueLakh: 71.2, insight: "Company-wide: Khulna division is beating forecast by 18%, 2 divisions trailing." });
+  list.push({ id: "GM-1", name: "GM — HQ", role: "GM", geo: { division: null, district: null, market: null }, geoLabel: "All divisions · HQ", target: 300000000, achieved: 261000000, pendingOrders: 88, dueLakh: 71.2, insight: "Company-wide: Khulna division is beating forecast by 18%, 2 divisions trailing." });
+  list.push({ id: "MD-1", name: "MD — HQ", role: "MD", geo: { division: null, district: null, market: null }, geoLabel: "All Bangladesh · HQ", target: 500000000, achieved: 412000000, pendingOrders: 121, dueLakh: 96.7, insight: "Nationwide: Khulna division is beating forecast by 18%. Full board summary in Reports." });
+  list.push({ id: "CHAIR-1", name: "Chairman", role: "Chairman", geo: { division: null, district: null, market: null }, geoLabel: "All Bangladesh · Board", target: 500000000, achieved: 412000000, pendingOrders: 121, dueLakh: 96.7, insight: "Nationwide: Khulna division is beating forecast by 18%. This is the only view with full company-wide A–Z visibility." });
+
+  // ৪টা ডেমো লগইন অ্যাকাউন্ট real নাম দিয়ে patch করা (এতক্ষণ এই নামেই টেস্ট করেছেন)
+  const patch = (id, name) => { const e = list.find((x) => x.id === id); if (e) e.name = name; };
+  patch("ASM-Rangpur", "Mahmudul Islam");
+  patch("SR-Barishal", "Rafiq Hasan");
+  patch("RSM-Khulna", "Kabir Ahmed");
+  patch("CHAIR-1", "Zahid Hossain");
+
+  return list;
+}
+
+const EMPLOYEE_DIRECTORY = buildEmployeeDirectory();
+
+// লগইন PIN → নির্দিষ্ট employeeId
+const DEMO_USERS = {
+  "12345": { employeeId: "CHAIR-1" },      // Zahid Hossain, Chairman
+  "11111": { employeeId: "SR-Barishal" },  // Rafiq Hasan, SR — Barishal
+  "22222": { employeeId: "RSM-Khulna" },   // Kabir Ahmed, RSM — Khulna
+  "33333": { employeeId: "ASM-Rangpur" },  // Mahmudul Islam, ASM — Rangpur
+};
+
+// geo containment: broaderGeo, narrowerGeo-কে "কভার করে" যদি broaderGeo-র
+// প্রতিটা non-null ফিল্ড narrowerGeo-র সাথে মেলে (null মানে "সব")। DSM-এর
+// zoneDivisions (একাধিক division-এর zone) থাকলে সেটাও আলাদাভাবে চেক হয়।
+function geoContains(broaderGeo, narrowerGeo) {
+  if (broaderGeo.zoneDivisions) return broaderGeo.zoneDivisions.includes(narrowerGeo.division);
+  if (broaderGeo.division && broaderGeo.division !== narrowerGeo.division) return false;
+  if (broaderGeo.district && broaderGeo.district !== narrowerGeo.district) return false;
+  return true;
+}
+
+// vacancy cascade, এখন per-employee: vacantEmp-এর ঠিক উপরের tier থেকে শুরু
+// করে, যার geo vacantEmp-এর এলাকা কভার করে এমন প্রথম non-vacant employee-কে
+// খুঁজে বের করে। একাধিক টানা vacant হলে নিজে থেকেই আরও উপরে চলে যাবে।
+function findCoveringEmployee(vacantEmp, vacantIds) {
+  const startIdx = ROLE_ORDER.indexOf(vacantEmp.role);
+  for (let i = startIdx + 1; i < ROLE_ORDER.length; i++) {
+    const tier = ROLE_ORDER[i];
+    const candidate = EMPLOYEE_DIRECTORY.find((e) => e.role === tier && !vacantIds.has(e.id) && geoContains(e.geo, vacantEmp.geo));
+    if (candidate) return candidate;
+  }
+  return EMPLOYEE_DIRECTORY.find((e) => e.role === "Chairman");
+}
+
+// ডিলারদের stock, প্রতিটা dealer একটা নির্দিষ্ট division/district-এ ট্যাগ করা —
+// এই geo ট্যাগ দিয়েই ফিল্টার হয়ে শুধু সংশ্লিষ্ট ম্যানেজার তার নিজের এলাকার
+// ডিলার দেখবে (যেমন Rangpur-এর ASM শুধু Rangpur জেলার ডিলার দেখবে)।
+const DEALER_STOCK = [
+  { id: "D1", name: "Rangpur City Distributor", division: "Rangpur", district: "Rangpur", products: [
+    { name: "Mohona Masala Tea 1kg", qty: 12, reorderAt: 30 },
+    { name: "Mohona Tea Classic 1kg", qty: 48, reorderAt: 20 },
+  ] },
+  { id: "D2", name: "Gaibandha Wholesale Hub", division: "Rangpur", district: "Gaibandha", products: [
+    { name: "Mohona Masala Tea 1kg", qty: 60, reorderAt: 25 },
+  ] },
+  { id: "D3", name: "Khulna Central Dealer", division: "Khulna", district: "Khulna", products: [
+    { name: "Mohona Masala Tea 1kg", qty: 8, reorderAt: 40 },
+    { name: "Mohona Tea Classic 1kg", qty: 55, reorderAt: 20 },
+  ] },
+  { id: "D4", name: "Barishal Central Dealer", division: "Barishal", district: "Barishal", products: [
+    { name: "Mohona Masala Tea 1kg", qty: 22, reorderAt: 25 },
+  ] },
+];
+
+const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"];
+const BRAND = "ABM Corporation";
+
+// ==========================================
+// ২. ড্যাশবোর্ড পেজের কালার এবং ডেটা কনফিগারেশন
+// ==========================================
+const DASH_C = {
+  skyTop: "#1E6FA8",
+  sky: "#2E8BC9",
+  gold: "#D4AF6A",
+  goldBright: "#F3D998",
+  goldDeep: "#8a6a30",
+  bgBody: "#F4F6FA",
+  card: "#FFFFFF",
+  textDark: "#1B2430",
+  textMute: "#7C8698",
+  success: "#22A06B",
+  danger: "#E24A3B",
+};
+
+const MODULES = [
+  // ---- Sales & Field ----
+  { key: "sales",  label: "Sales Chain",     icon: "🛒", colors: ["#FF8A3D", "#FF5E62"], category: "Sales & Field" },
+  { key: "crm",    label: "CRM",             icon: "👥", colors: ["#F857A6", "#FF5858"], category: "Sales & Field" },
+  { key: "dealer", label: "Dealers",         icon: "🏪", colors: ["#9B5CFF", "#6C2EE0"], category: "Sales & Field" },
+  { key: "gps",    label: "GPS Track",       icon: "📍", colors: ["#00C2E0", "#0093B8"], category: "Sales & Field" },
+  { key: "bill",   label: "Billing",         icon: "🧾", colors: ["#F5A623", "#E08600"], category: "Sales & Field" },
+  { key: "courier", label: "Courier & Logistics", icon: "🚚", colors: ["#3FA9F5", "#1D78C7"], category: "Sales & Field" },
+  // ---- Inventory & Production ----
+  { key: "inv",    label: "Inventory",       icon: "📦", colors: ["#12C2A9", "#0E9F8B"], category: "Inventory & Production" },
+  { key: "stock",  label: "Stock Mgmt",      icon: "🏭", colors: ["#4E9CFF", "#2E6FE0"], category: "Inventory & Production" },
+  { key: "prod",   label: "Production",      icon: "⚙️", colors: ["#E85D4A", "#C03A2B"], category: "Inventory & Production" },
+  // ---- Intelligence ----
+  { key: "market", label: "Market Analysis", icon: "📈", colors: ["#38C96A", "#1E9E4C"], category: "Intelligence" },
+  { key: "ai",     label: "AI Boardroom",    icon: "✨", colors: ["#B45CFF", "#7A2EE0"], category: "Intelligence" },
+  { key: "report", label: "Reports",         icon: "📊", colors: ["#64748B", "#475569"], category: "Intelligence" },
+  // ---- Finance ----
+  { key: "ledger", label: "Accounts/Ledger", icon: "💰", colors: ["#2FA88A", "#1C6E5C"], category: "Finance" },
+  // ---- People & Admin ----
+  { key: "hr",       label: "HR & Payroll",       icon: "💳", colors: ["#5C6CFF", "#3B47D6"], category: "People & Admin" },
+  { key: "approval", label: "Approvals",          icon: "✅", colors: ["#4CB963", "#2F8F49"], category: "People & Admin" },
+  { key: "tasks",    label: "Task Manager",       icon: "📋", colors: ["#3AA9E0", "#1E7FB8"], category: "People & Admin" },
+  { key: "notify",   label: "Notifications",      icon: "🔔", colors: ["#FFB648", "#F08A24"], category: "People & Admin" },
+  { key: "helpdesk", label: "Helpdesk",           icon: "🎧", colors: ["#D46CE0", "#9B3FC4"], category: "People & Admin" },
+  { key: "complaint", label: "Complaint Box",      icon: "📮", colors: ["#FF6B6B", "#C23B3B"], category: "People & Admin" },
+];
+
+const CATEGORY_ORDER = ["Sales & Field", "Inventory & Production", "Intelligence", "Finance", "People & Admin"];
+
+const MODULE_SCREEN_META = {
+  sales: { icon: "🛒", title: "Sales Chain" },
+  crm: { icon: "👥", title: "CRM — Engagement Hub" },
+  inv: { icon: "📦", title: "Inventory" },
+  stock: { icon: "🏭", title: "Stock Management" },
+  prod: { icon: "⚙️", title: "Production" },
+  hr: { icon: "💳", title: "HR & Payroll" },
+  tasks: { icon: "📋", title: "Task Manager" },
+  approval: { icon: "✅", title: "Approvals" },
+  bill: { icon: "🧾", title: "Billing" },
+  market: { icon: "📈", title: "Market Analysis" },
+  report: { icon: "📊", title: "Reports" },
+  ai: { icon: "✨", title: "AI Boardroom" },
+  gps: { icon: "📍", title: "GPS Track" },
+  courier: { icon: "🚚", title: "Courier & Logistics" },
+};
+
+// কিছু module-এর জন্য শুধু zone দিয়ে যথেষ্ট না — সেগুলোতে নির্দিষ্ট
+// seniority-এর নিচে কেউ ঢুকতেই পারে না, zone মিললেও না। এই কারণে "My
+// Access & Data Scope" প্যানেলে zone-এর সাথে এই extra note-ও দেখানো হয়।
+const MODULE_SCOPE_NOTES = {
+  ledger:  "Financial figures — restricted to NSM and above, regardless of zone.",
+  stock:   "Company/central stock — restricted to RSM and above.",
+  dealer:  "Dealer credit ledgers — restricted to ASM and above (SR/DSR handle retail only, not dealer credit).",
+  market:  "Cross-zone trend data — restricted to NSM and above.",
+  approval:"Approves requests from designations directly below this one.",
+};
+
+
+// পুরো organizational hierarchy — মালিকের নিজের ভয়েস-নোট অনুযায়ী সঠিক চেইন:
+// SR → TSM → ASM → RSM → DSM → NSM → AGM → GM → MD → Chairman (admin, সর্বোচ্চ)।
+// ভুল সংশোধন: আগে DSR আর CEO যোগ করেছিলাম যেগুলো আসল chain-এ নেই, আর RSM/DSM
+// উল্টো ক্রমে ছিল (DSM আসলে RSM-এর উপরে, নিচে না)। Chairman-ই একমাত্র
+// admin/সর্বোচ্চ পদ, তার উপরে আর কিছু নেই।
+const ROLE_ORDER = ["SR", "TSM", "ASM", "RSM", "DSM", "NSM", "AGM", "GM", "MD", "Chairman"];
+
+const ROLES = {
+  SR:       { zone: "Single territory",  allowed: ["sales", "crm", "gps", "notify", "helpdesk", "complaint"] },
+  TSM:      { zone: "Territory cluster", allowed: ["sales", "crm", "gps", "bill", "inv", "notify", "helpdesk", "tasks", "complaint"] },
+  ASM:      { zone: "District",          allowed: ["sales", "crm", "gps", "bill", "inv", "stock", "dealer", "courier", "notify", "helpdesk", "tasks", "approval", "complaint"] },
+  RSM:      { zone: "Region (1 division)", allowed: ["sales", "crm", "gps", "bill", "inv", "stock", "dealer", "courier", "report", "notify", "helpdesk", "tasks", "approval", "complaint"] },
+  DSM:      { zone: "Zone (multi-division)", allowed: ["sales", "crm", "gps", "bill", "inv", "stock", "dealer", "courier", "report", "market", "notify", "helpdesk", "tasks", "approval", "complaint"] },
+  NSM:      { zone: "All zones",         allowed: ["sales", "crm", "gps", "bill", "inv", "stock", "dealer", "courier", "market", "report", "ledger", "notify", "helpdesk", "tasks", "approval", "complaint"] },
+  AGM:      { zone: "All zones",         allowed: MODULES.map((m) => m.key).filter((k) => k !== "ai") },
+  GM:       { zone: "All zones",         allowed: MODULES.map((m) => m.key).filter((k) => k !== "ai") },
+  MD:       { zone: "All zones · HQ",    allowed: MODULES.map((m) => m.key) },
+  Chairman: { zone: "All zones · Board", allowed: MODULES.map((m) => m.key), canPostNotice: true },
+};
+
+// ================= Vacancy cascade =================
+// যদি কোনো পদ খালি থাকে (চাকরিচ্যুত/absence/এখনো নিয়োগ হয়নি), ঠিক তার
+// উপরের ভরা পদ স্বয়ংক্রিয়ভাবে সেই দায়িত্ব সাময়িকভাবে নেবে — একাধিক পদ
+// (৫-৬টা এমনকি তার বেশি) টানা খালি থাকলেও, প্রথম যে ভরা পদ পাওয়া যায়
+// সেই পর্যন্ত পুরোটা কভার হবে, চেইন অফ কমান্ড কখনো ভাঙবে না।
+// viewerRole ঠিক নিজের নিচের যে টানা vacant tier-গুলো কভার করছে সেই লিস্ট রিটার্ন করে।
+const DRAWER_ITEMS = [
+  { key: "access", icon: "🔐", label: "My Access & Data Scope" },
+  { key: "vacancy", icon: "🪑", label: "Vacant Positions", chairmanOnly: true },
+  { key: "accounts", icon: "🔑", label: "Account & Access Control", chairmanOnly: true },
+  { key: "profile", icon: "👤", label: "My Profile" },
+  { key: "company", icon: "🏢", label: "Switch Company" },
+  { key: "settings", icon: "⚙️", label: "Settings" },
+  { key: "lang", icon: "🌐", label: "Language · বাংলা / EN" },
+  { key: "help", icon: "🛟", label: "Help & Support" },
+  { key: "about", icon: "ℹ️", label: "About ABM Corporation" },
+];
+
+// এনিমেটেড ওয়েভ লেয়ার কম্পোনেন্ট (লগইন স্ক্রিনের সোনার সমুদ্রের জন্য)
+function WaveLayer({ top, opacity, duration, colorA, colorB, amplitude = 18 }) {
+  const w = 780;
+  const path = `M0,${amplitude} C 130,${0} 260,${amplitude * 2} 390,${amplitude} C 520,${0} 650,${amplitude * 2} 780,${amplitude} L780,120 L0,120 Z`;
+  return (
+    <svg
+      viewBox={`0 0 ${w} 120`}
+      preserveAspectRatio="none"
+      style={{
+        position: "absolute", left: 0, top, width: "200%", height: 130,
+        animation: `waveScroll ${duration}s linear infinite`, opacity,
+      }}
+    >
+      <defs>
+        <linearGradient id={`wg-${top}`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor={colorA} />
+          <stop offset="50%" stopColor={colorB} />
+          <stop offset="100%" stopColor={colorA} />
+        </linearGradient>
+      </defs>
+      <path d={path} fill={`url(#wg-${top})`} />
+    </svg>
+  );
+}
+
+// ==========================================
+// ৩. মেইন এক্সপোর্ট কম্পোনেন্ট (প্যারেন্ট রুট)
+// ==========================================
+export default function DashboardPrototype() {
+  const [screen, setScreen] = useState("login"); // 'login' | 'dashboard' | 'dealer'
+  const [activeEmployeeId, setActiveEmployeeId] = useState("E14"); // লগইন করা স্টাফ ইউজার (default: Chairman)
+  const [activeDealerId, setActiveDealerId] = useState(null); // লগইন করা ডিলারের id
+
+  // ডিলারদের অর্ডার — শেয়ার্ড স্টেট, কারণ DealerScreen (অর্ডার দেয়) আর
+  // MainDashboard-এর Dealers & Stock (ASM অ্যাপ্রুভ করে) দুটোরই এটা লাগবে।
+  // Prototype-only in-memory; আসল অ্যাপে এটা backend-এর একটা orders টেবিল।
+  const [dealerOrders, setDealerOrders] = useState([
+    { id: 1001, dealerId: "D1", product: "Mohona Masala Tea 1kg", qty: 40, status: "Pending" },
+  ]);
+
+  // কোন কোন নির্দিষ্ট employee এখন vacant (per-person, tier না) — company-wide
+  // admin সেটিং, root-এ রাখা হলো, শুধু Chairman বদলাতে পারবে।
+  const [vacantEmployeeIds, setVacantEmployeeIds] = useState(new Set());
+
+  // ৩ বার ভুল PIN দিলে এই ডিভাইসের লগইন লক হয়ে যায় — Chairman-এর PIN
+  // ছাড়া আনলক করা যাবে না। Root-এ রাখা হলো যাতে "ভুলে রিফ্রেশ" ছাড়া লক
+  // অবস্থা টিকে থাকে (এই prototype-এর মধ্যে)।
+  const [deviceLocked, setDeviceLocked] = useState(false);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+
+  // login PIN → employeeId ম্যাপিং, এখন mutable state (আগে fixed constant
+  // ছিল) — যাতে Chairman সত্যিই কারো PIN reset করতে পারে (পুরনো PIN কাজ
+  // করা বন্ধ হয়ে যাবে, নতুনটা কাজ করবে)। DEMO_USERS constant থেকে seed করা।
+  const [demoUsers, setDemoUsers] = useState(DEMO_USERS);
+
+  const handleLoginSuccess = (employeeId) => {
+    setActiveEmployeeId(employeeId);
+    setScreen("dashboard");
+  };
+
+  const handleDealerLogin = (dealerId) => {
+    setActiveDealerId(dealerId);
+    setScreen("dealer");
+  };
+
+  const handleLogout = () => {
+    setScreen("login");
+  };
+
+  return (
+    <div className="w-full min-h-screen flex items-center justify-center p-6" style={{ background: "#000" }}>
+      {/* গ্লোবাল এনিমেশন স্টাইল শিট */}
+      <style>{`
+        @keyframes shakeX { 0%,100%{transform:translateX(0)} 20%{transform:translateX(-10px)} 40%{transform:translateX(8px)} 60%{transform:translateX(-6px)} 80%{transform:translateX(4px)} }
+        @keyframes dotPop { 0%{transform:scale(0.4);opacity:0} 60%{transform:scale(1.2)} 100%{transform:scale(1);opacity:1} }
+        @keyframes riseIn { 0%{transform:translateY(18px);opacity:0} 100%{transform:translateY(0);opacity:1} }
+        @keyframes ringPulse { 0%{box-shadow:0 0 0 0 rgba(63,174,122,0.4)} 100%{box-shadow:0 0 0 24px rgba(63,174,122,0)} }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        @keyframes letterIn { 0%{ opacity:0; transform: translateY(14px) rotateX(40deg); } 100%{ opacity:1; transform: translateY(0) rotateX(0); } }
+        @keyframes badgeIn { 0%{ opacity:0; transform: scale(0.5) rotate(-25deg);} 60%{ transform: scale(1.08) rotate(4deg);} 100%{ opacity:1; transform: scale(1) rotate(0deg);} }
+        @keyframes lineGrow { 0%{ width:0; opacity:0 } 100%{ width:120px; opacity:1 } }
+        @keyframes shimmerSweep { 0%{ background-position: -300px 0; } 100%{ background-position: 300px 0; } }
+        @keyframes fadeOutUp { 0%{opacity:1; transform: translateY(0);} 100%{opacity:0; transform: translateY(-14px);} }
+        @keyframes waveScroll { 0%{ transform: translateX(0); } 100%{ transform: translateX(-50%); } }
+        @keyframes taglinePulse { 0%,100%{ opacity:0.55; } 50%{ opacity:1; } }
+        @keyframes iconPop { 0%{ opacity:0; transform: scale(0.4) translateY(10px);} 70%{ transform: scale(1.1) translateY(-2px);} 100%{ opacity:1; transform: scale(1) translateY(0);} }
+        @keyframes iconFloat { 0%,100%{ transform: translateY(0);} 50%{ transform: translateY(-4px);} }
+        @keyframes pressBounce { 0%{transform:scale(1)} 40%{transform:scale(0.86)} 100%{transform:scale(1)} }
+        @keyframes bannerSlide { 0%{ transform: translateX(30px); opacity:0;} 100%{ transform: translateX(0); opacity:1;} }
+        @keyframes wavePan { 0%{ transform: translateX(0);} 100%{ transform: translateX(-50%);} }
+        @keyframes bellRing { 0%,100%{ transform: rotate(0);} 15%{ transform: rotate(14deg);} 30%{ transform: rotate(-12deg);} 45%{ transform: rotate(8deg);} 60%{ transform: rotate(-4deg);} }
+        @keyframes shineSweep { 0%{ transform: translateX(-140%) rotate(18deg);} 100%{ transform: translateX(220%) rotate(18deg);} }
+        @keyframes blobDrift1 { 0%{ transform: translate(0,0) scale(1);} 100%{ transform: translate(26px, 20px) scale(1.18);} }
+        @keyframes blobDrift2 { 0%{ transform: translate(0,0) scale(1);} 100%{ transform: translate(-22px, -16px) scale(1.12);} }
+        @keyframes blobDrift3 { 0%{ transform: translate(0,0) scale(1);} 100%{ transform: translate(16px, -20px) scale(1.22);} }
+        @keyframes plusPulse { 0%,100%{ box-shadow: 0 8px 20px rgba(212,175,106,0.55);} 50%{ box-shadow: 0 8px 30px rgba(212,175,106,0.9);} }
+      `}</style>
+
+      {screen === "login" && (
+        <LoginScreen
+          onLoginSuccess={handleLoginSuccess} onDealerLogin={handleDealerLogin}
+          deviceLocked={deviceLocked} setDeviceLocked={setDeviceLocked}
+          failedAttempts={failedAttempts} setFailedAttempts={setFailedAttempts}
+          demoUsers={demoUsers}
+        />
+      )}
+      {screen === "dashboard" && (
+        <MainDashboard
+          activeEmployeeId={activeEmployeeId} onLogout={handleLogout}
+          dealerOrders={dealerOrders} setDealerOrders={setDealerOrders}
+          vacantEmployeeIds={vacantEmployeeIds} setVacantEmployeeIds={setVacantEmployeeIds}
+          demoUsers={demoUsers} setDemoUsers={setDemoUsers}
+          deviceLocked={deviceLocked} setDeviceLocked={setDeviceLocked} setFailedAttempts={setFailedAttempts}
+        />
+      )}
+      {screen === "dealer" && (
+        <DealerScreen dealerId={activeDealerId} onLogout={handleLogout} dealerOrders={dealerOrders} setDealerOrders={setDealerOrders} />
+      )}
+    </div>
+  );
+}
+
+// ==========================================
+// ৪. লগইন স্ক্রিন সাব-কম্পোনেন্ট
+// ==========================================
+function LoginScreen({ onLoginSuccess, onDealerLogin, deviceLocked, setDeviceLocked, failedAttempts, setFailedAttempts, demoUsers }) {
+  const [phase, setPhase] = useState("intro");
+  const [pin, setPin] = useState([]);
+  const [shake, setShake] = useState(false);
+  const [status, setStatus] = useState("idle");
+  const [user, setUser] = useState(null);
+  const timeoutRef = useRef(null);
+
+  // Forgot-PIN flow: 0 = off, 1 = enter phone, 2 = enter OTP, 3 = set new PIN, 4 = done
+  const [forgotStep, setForgotStep] = useState(0);
+  const [forgotPhone, setForgotPhone] = useState("");
+  const [forgotOtp, setForgotOtp] = useState("");
+  const [forgotNewPin, setForgotNewPin] = useState("");
+  const [forgotError, setForgotError] = useState("");
+
+  // Admin-unlock sub-flow (shown only when this device is locked out)
+  const [unlockPin, setUnlockPin] = useState([]);
+  const [unlockError, setUnlockError] = useState("");
+
+  useEffect(() => {
+    const t = setTimeout(() => setPhase("pin"), 3800);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    if (pin.length === 5) {
+      setStatus("checking");
+      const code = pin.join("");
+      timeoutRef.current = setTimeout(() => {
+        const match = demoUsers[code];
+        if (match) {
+          const emp = EMPLOYEE_DIRECTORY.find((e) => e.id === match.employeeId);
+          setUser(emp);
+          setStatus("success");
+          setPhase("success");
+          setFailedAttempts(0);
+          // ২ সেকেন্ড পর অটোমেটিক ড্যাশবোর্ডে নিয়ে যাবে
+          setTimeout(() => {
+            onLoginSuccess(emp.id);
+          }, 2000);
+        } else {
+          setStatus("error");
+          setShake(true);
+          setTimeout(() => setShake(false), 500);
+          setTimeout(() => {
+            setPin([]);
+            setStatus("idle");
+            // ৩ বার ভুল হলে এই ডিভাইসের লগইন লক হয়ে যাবে — Chairman-এর PIN
+            // ছাড়া আর কেউ আনলক করতে পারবে না। এটাই "admin access chara
+            // login block thakbe" এর বাস্তবায়ন।
+            setFailedAttempts((n) => {
+              const next = n + 1;
+              if (next >= 3) setDeviceLocked(true);
+              return next;
+            });
+          }, 700);
+        }
+      }, 550);
+    }
+    return () => clearTimeout(timeoutRef.current);
+  }, [pin, onLoginSuccess]);
+
+  const press = (k) => {
+    if (status === "checking" || status === "success") return;
+    if (k === "del") setPin((p) => p.slice(0, -1));
+    else if (k && pin.length < 5) setPin((p) => [...p, k]);
+  };
+
+  const pressUnlock = (k) => {
+    if (k === "del") { setUnlockPin((p) => p.slice(0, -1)); return; }
+    if (!k || unlockPin.length >= 5) return;
+    const next = [...unlockPin, k];
+    setUnlockPin(next);
+    if (next.length === 5) {
+      if (next.join("") === "12345") {
+        // শুধু Chairman-এর PIN দিয়েই আনলক হবে
+        setDeviceLocked(false);
+        setFailedAttempts(0);
+        setUnlockPin([]);
+        setUnlockError("");
+      } else {
+        setUnlockError("Incorrect Admin PIN.");
+        setTimeout(() => { setUnlockPin([]); }, 500);
+      }
+    }
+  };
+
+  const biometricLogin = (method) => {
+    if (status === "checking") return;
+    setStatus("checking");
+    setTimeout(() => {
+      const emp = EMPLOYEE_DIRECTORY.find((e) => e.id === (Object.entries(demoUsers).find((entry) => entry[1].employeeId === "CHAIR-1") || ["12345", demoUsers["12345"]])[1].employeeId); // বায়োমেট্রিকে ডিফল্ট Chairman লগইন
+      setUser({ ...emp, via: method });
+      setStatus("success");
+      setPhase("success");
+      setFailedAttempts(0);
+      setTimeout(() => {
+        onLoginSuccess(emp.id);
+      }, 2000);
+    }, 900);
+  };
+
+  const submitForgotPhone = () => {
+    if (!forgotPhone.trim()) { setForgotError("Enter your registered mobile number."); return; }
+    setForgotError("");
+    setForgotStep(2);
+  };
+  const submitForgotOtp = () => {
+    // ডেমো-তে OTP সবসময় 0000 — real app এ এটা SMS gateway দিয়ে verify হবে
+    if (forgotOtp !== "0000") { setForgotError("Incorrect OTP."); return; }
+    setForgotError("");
+    setForgotStep(3);
+  };
+  const submitForgotNewPin = () => {
+    if (forgotNewPin.length !== 5) { setForgotError("New PIN must be 5 digits."); return; }
+    setForgotError("");
+    setForgotStep(4);
+    setTimeout(() => {
+      setForgotStep(0); setForgotPhone(""); setForgotOtp(""); setForgotNewPin("");
+    }, 2000);
+  };
+
+  return (
+    <div style={{
+      width: 390, height: 780, borderRadius: 44,
+      background: `linear-gradient(180deg, ${LOGIN_C.skyTop} 0%, ${LOGIN_C.sky} 40%, ${LOGIN_C.skyHorizon} 68%, ${LOGIN_C.goldBright} 100%)`,
+      border: "8px solid #14100a", boxShadow: "0 30px 90px rgba(0,0,0,0.7)",
+      position: "relative", overflow: "hidden", display: "flex", flexDirection: "column",
+      animation: shake ? "shakeX 0.5s" : undefined,
+    }}>
+      <div style={{ height: 30, flexShrink: 0, zIndex: 5 }} />
+
+      <div style={{
+        position: "absolute", left: "50%", top: 260, transform: "translate(-50%, -50%)",
+        width: 220, height: 220, borderRadius: "50%",
+        background: `radial-gradient(circle, rgba(255,246,214,0.9), rgba(255,246,214,0.25) 55%, transparent 75%)`,
+        zIndex: 1, pointerEvents: "none",
+      }} />
+
+      <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 260, overflow: "hidden", zIndex: 1 }}>
+        <div style={{ position: "absolute", inset: 0, background: `linear-gradient(180deg, transparent, rgba(138,106,48,0.25))` }} />
+        <WaveLayer top={40} opacity={0.35} duration={11} colorA={LOGIN_C.goldDeep} colorB={LOGIN_C.gold} amplitude={14} />
+        <WaveLayer top={80} opacity={0.55} duration={8} colorA={LOGIN_C.gold} colorB={LOGIN_C.goldBright} amplitude={20} />
+        <WaveLayer top={130} opacity={0.85} duration={6} colorA={LOGIN_C.goldDeep} colorB={LOGIN_C.goldBright} amplitude={16} />
+      </div>
+
+      {phase === "intro" && (
+        <div className="flex-1 flex flex-col items-center justify-center" style={{ animation: "fadeOutUp 0.5s ease 3.3s forwards", position: "relative", zIndex: 2 }}>
+          <div style={{
+            width: 88, height: 88, borderRadius: "50%", marginBottom: 22,
+            background: `linear-gradient(135deg, ${LOGIN_C.goldBright}, ${LOGIN_C.gold} 55%, ${LOGIN_C.goldDeep})`,
+            display: "flex", alignItems: "center", justifyContent: "center",
+            boxShadow: `0 12px 34px rgba(212,175,106,0.45), inset 0 0 0 1px rgba(255,255,255,0.3)`,
+            animation: "badgeIn 0.7s cubic-bezier(.2,.9,.3,1.3)",
+          }}>
+            <span style={{ color: "#241a08", fontWeight: 800, fontSize: 26, fontFamily: "Georgia, serif" }}>ABM</span>
+          </div>
+          <div style={{ display: "flex", perspective: 400 }}>
+            {BRAND.split("").map((ch, i) => (
+              <span key={i} style={{
+                display: "inline-block", color: LOGIN_C.textPrimary, fontSize: 25, fontWeight: 700,
+                fontFamily: "Georgia, serif", letterSpacing: 0.5,
+                opacity: 0, animation: `letterIn 0.5s ease forwards`, animationDelay: `${0.5 + i * 0.045}s`,
+                whiteSpace: "pre",
+              }}>{ch}</span>
+            ))}
+          </div>
+          <div style={{
+            height: 2, width: 0, marginTop: 10, borderRadius: 2,
+            background: `linear-gradient(90deg, transparent, ${LOGIN_C.gold}, transparent)`,
+            animation: "lineGrow 0.6s ease forwards", animationDelay: "1.35s",
+          }} />
+          <div style={{
+            marginTop: 12, fontSize: 11, letterSpacing: 1, color: "#000000",
+            opacity: 0, animation: "riseIn 0.5s ease 1.55s forwards, taglinePulse 2.2s ease-in-out 2.2s infinite",
+          }}>by Prime Distribution</div>
+        </div>
+      )}
+
+      {phase === "pin" && (
+        <div className="flex-1 flex flex-col items-center justify-between px-8 py-10" style={{ position: "relative", zIndex: 2, animation: "riseIn 0.5s ease" }}>
+          <div className="flex flex-col items-center" style={{ marginTop: 20 }}>
+            <div style={{
+              width: 64, height: 64, borderRadius: "50%", marginBottom: 14,
+              background: `linear-gradient(135deg, ${LOGIN_C.goldBright}, ${LOGIN_C.gold} 55%, ${LOGIN_C.goldDeep})`,
+              display: "flex", alignItems: "center", justifyContent: "center",
+              boxShadow: `0 8px 24px rgba(212,175,106,0.4)`,
+            }}>
+              <span style={{ color: "#241a08", fontWeight: 800, fontSize: 19, fontFamily: "Georgia, serif" }}>ABM</span>
+            </div>
+            <div style={{
+              fontSize: 19, fontWeight: 700, fontFamily: "Georgia, serif",
+              backgroundImage: `linear-gradient(90deg, ${LOGIN_C.textPrimary} 40%, ${LOGIN_C.goldBright} 50%, ${LOGIN_C.textPrimary} 60%)`,
+              backgroundSize: "200px 100%", backgroundClip: "text", WebkitBackgroundClip: "text",
+              color: "transparent", animation: "shimmerSweep 3.2s linear infinite",
+            }}>{BRAND}</div>
+            <div className="flex items-center gap-1" style={{ marginTop: 4 }}>
+              <span style={{ fontSize: 11 }}>💎</span>
+              <div style={{ color: "#000000", fontSize: 10.5, letterSpacing: 0.4, animation: "taglinePulse 2.2s ease-in-out infinite" }}>by Prime Distribution</div>
+            </div>
+          </div>
+
+          {deviceLocked ? (
+            // ================= Device locked out (3 বার ভুল PIN) =================
+            <div className="flex flex-col items-center" style={{ width: "100%" }}>
+              <div style={{ fontSize: 34, marginBottom: 8 }}>🔒</div>
+              <div style={{ color: LOGIN_C.textPrimary, fontSize: 15, fontWeight: 700, textAlign: "center" }}>Too many incorrect attempts</div>
+              <div style={{ color: LOGIN_C.textSecondary, fontSize: 11.5, textAlign: "center", marginTop: 6, lineHeight: 1.5, maxWidth: 260 }}>
+                This device is locked. Only the Chairman's PIN can unlock it — ask your Admin, or enter it below if you are the Chairman.
+              </div>
+              <div className="flex gap-3 my-4">
+                {Array.from({ length: 5 }).map((_, i) => {
+                  const filled = i < unlockPin.length;
+                  return <div key={i} style={{ width: 13, height: 13, borderRadius: 999, background: filled ? LOGIN_C.goldBright : "transparent", border: `2px solid ${filled ? LOGIN_C.goldBright : LOGIN_C.glassBorder}` }} />;
+                })}
+              </div>
+              {unlockError && <div style={{ color: LOGIN_C.danger, fontSize: 11, marginBottom: 8 }}>{unlockError}</div>}
+              <div className="grid grid-cols-3 gap-4" style={{ width: "100%" }}>
+                {KEYS.map((k, i) => {
+                  if (k === "") return <div key={i} />;
+                  if (k === "del") {
+                    return (
+                      <button key={i} onClick={() => pressUnlock("del")} className="flex items-center justify-center" style={{ height: 52, background: "transparent" }}>
+                        <span style={{ fontSize: 20, color: LOGIN_C.textSecondary }}>⌫</span>
+                      </button>
+                    );
+                  }
+                  return (
+                    <button key={i} onClick={() => pressUnlock(k)} className="flex items-center justify-center active:opacity-60" style={{
+                      height: 52, borderRadius: 18, background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`,
+                      color: LOGIN_C.textPrimary, fontSize: 20, fontWeight: 600,
+                    }}>{k}</button>
+                  );
+                })}
+              </div>
+              <div style={{ color: LOGIN_C.textSecondary, fontSize: 10, textAlign: "center", marginTop: 10 }}>Admin PIN unlock — Chairman only</div>
+            </div>
+          ) : forgotStep > 0 ? (
+            // ================= Forgot PIN → OTP flow (simulated) =================
+            <div className="flex flex-col items-center" style={{ width: "100%" }}>
+              {forgotStep === 1 && (
+                <>
+                  <div style={{ color: LOGIN_C.textPrimary, fontSize: 14, fontWeight: 700, marginBottom: 10 }}>Reset your PIN</div>
+                  <input
+                    value={forgotPhone} onChange={(e) => setForgotPhone(e.target.value)} placeholder="Registered mobile number"
+                    style={{ width: "100%", background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`, borderRadius: 12, padding: "12px 14px", fontSize: 13, color: LOGIN_C.textPrimary, marginBottom: 10 }}
+                  />
+                  {forgotError && <div style={{ color: LOGIN_C.danger, fontSize: 11, marginBottom: 8 }}>{forgotError}</div>}
+                  <button onClick={submitForgotPhone} style={{ width: "100%", background: LOGIN_C.goldBright, borderRadius: 12, padding: "11px 0", fontWeight: 700, fontSize: 13 }}>Send OTP</button>
+                </>
+              )}
+              {forgotStep === 2 && (
+                <>
+                  <div style={{ color: LOGIN_C.textPrimary, fontSize: 14, fontWeight: 700, marginBottom: 6 }}>Enter the OTP</div>
+                  <div style={{ color: LOGIN_C.textSecondary, fontSize: 11, marginBottom: 10, textAlign: "center" }}>Sent to {forgotPhone}. (Demo OTP: 0000 — real app sends via SMS gateway.)</div>
+                  <input
+                    value={forgotOtp} onChange={(e) => setForgotOtp(e.target.value)} placeholder="4-digit OTP" maxLength={4}
+                    style={{ width: "100%", background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`, borderRadius: 12, padding: "12px 14px", fontSize: 13, color: LOGIN_C.textPrimary, marginBottom: 10, textAlign: "center", letterSpacing: 4 }}
+                  />
+                  {forgotError && <div style={{ color: LOGIN_C.danger, fontSize: 11, marginBottom: 8 }}>{forgotError}</div>}
+                  <button onClick={submitForgotOtp} style={{ width: "100%", background: LOGIN_C.goldBright, borderRadius: 12, padding: "11px 0", fontWeight: 700, fontSize: 13 }}>Verify OTP</button>
+                </>
+              )}
+              {forgotStep === 3 && (
+                <>
+                  <div style={{ color: LOGIN_C.textPrimary, fontSize: 14, fontWeight: 700, marginBottom: 10 }}>Set a new 5-digit PIN</div>
+                  <input
+                    value={forgotNewPin} onChange={(e) => setForgotNewPin(e.target.value.replace(/\D/g, "").slice(0, 5))} placeholder="New PIN" maxLength={5}
+                    style={{ width: "100%", background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`, borderRadius: 12, padding: "12px 14px", fontSize: 13, color: LOGIN_C.textPrimary, marginBottom: 10, textAlign: "center", letterSpacing: 4 }}
+                  />
+                  {forgotError && <div style={{ color: LOGIN_C.danger, fontSize: 11, marginBottom: 8 }}>{forgotError}</div>}
+                  <button onClick={submitForgotNewPin} style={{ width: "100%", background: LOGIN_C.goldBright, borderRadius: 12, padding: "11px 0", fontWeight: 700, fontSize: 13 }}>Save new PIN</button>
+                </>
+              )}
+              {forgotStep === 4 && (
+                <div style={{ color: LOGIN_C.success || "#3FAE7A", fontSize: 13, fontWeight: 700, textAlign: "center" }}>✓ PIN reset — please log in with it next time.</div>
+              )}
+              {forgotStep < 4 && (
+                <button onClick={() => { setForgotStep(0); setForgotError(""); }} style={{ marginTop: 12, color: LOGIN_C.textSecondary, fontSize: 11 }}>← Back to login</button>
+              )}
+            </div>
+          ) : (
+            <>
+          <div className="flex flex-col items-center" style={{ width: "100%" }}>
+            <div style={{
+              color: LOGIN_C.textSecondary, fontSize: 13, marginBottom: 14, padding: "4px 14px", borderRadius: 999,
+              background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`,
+            }}>
+              {status === "checking" ? "Verifying…" : status === "error" ? "Incorrect PIN — try again" : "Enter your 5-digit PIN"}
+            </div>
+            <div className="flex gap-4 mb-2">
+              {Array.from({ length: 5 }).map((_, i) => {
+                const filled = i < pin.length;
+                const color = status === "error" ? LOGIN_C.danger : LOGIN_C.goldBright;
+                return (
+                  <div key={i} style={{
+                    width: 14, height: 14, borderRadius: 999,
+                    background: filled ? color : "transparent",
+                    border: `2px solid ${filled ? color : LOGIN_C.glassBorder}`,
+                    boxShadow: filled ? `0 0 12px ${color}88` : "none",
+                    animation: filled ? "dotPop 0.25s ease" : undefined,
+                  }} />
+                );
+              })}
+            </div>
+            {status === "checking" && (
+              <div style={{
+                width: 16, height: 16, borderRadius: "50%", marginTop: 8,
+                border: `2px solid ${LOGIN_C.glassBorder}`, borderTopColor: LOGIN_C.goldBright,
+                animation: "spin 0.7s linear infinite",
+              }} />
+            )}
+          </div>
+
+          <div style={{ width: "100%" }}>
+            <div className="grid grid-cols-3 gap-4">
+              {KEYS.map((k, i) => {
+                if (k === "") return <div key={i} />;
+                if (k === "del") {
+                  return (
+                    <button key={i} onClick={() => press("del")} className="flex items-center justify-center" style={{ height: 56, background: "transparent" }}>
+                      <span style={{ fontSize: 20, color: LOGIN_C.textSecondary }}>⌫</span>
+                    </button>
+                  );
+                }
+                return (
+                  <button key={i} onClick={() => press(k)} className="flex items-center justify-center active:opacity-60" style={{
+                    height: 56, borderRadius: 18, background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`,
+                    color: LOGIN_C.textPrimary, fontSize: 21, fontWeight: 600, backdropFilter: "blur(6px)",
+                  }}>{k}</button>
+                );
+              })}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 12, marginTop: 14 }}>
+              <button onClick={() => biometricLogin("Fingerprint")} className="flex items-center gap-2 active:opacity-60" style={{ background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`, borderRadius: 999, padding: "7px 14px", backdropFilter: "blur(6px)" }}>
+                <span>🖐️</span>
+                <span style={{ color: LOGIN_C.textPrimary, fontSize: 11.5, fontWeight: 600 }}>Fingerprint</span>
+              </button>
+              <button onClick={() => biometricLogin("Face ID")} className="flex items-center gap-2 active:opacity-60" style={{ background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`, borderRadius: 999, padding: "7px 14px", backdropFilter: "blur(6px)" }}>
+                <span>👤</span>
+                <span style={{ color: LOGIN_C.textPrimary, fontSize: 11.5, fontWeight: 600 }}>Face lock</span>
+              </button>
+            </div>
+
+            {/* demo PIN hint সরিয়ে দেওয়া হলো — real app-এ login screen-এ
+                password/PIN দেখানো একটা স্পষ্ট নিরাপত্তা ভুল। টেস্টের জন্য
+                PIN গুলো এখন PROJECT_NOTES.md / কথোপকথনে সংরক্ষিত আছে। */}
+            <button onClick={() => setForgotStep(1)} style={{ display: "block", margin: "12px auto 0", color: LOGIN_C.textSecondary, fontSize: 11.5, textDecoration: "underline" }}>
+              Forgot PIN?
+            </button>
+
+            {/* ডিলার লগইন — স্টাফ PIN থেকে সম্পূর্ণ আলাদা পথ। ডিলার একজন
+                বহিরাগত ব্যবসায়িক পার্টনার, কোম্পানির staff hierarchy-র অংশ
+                না, তাই তার জন্য আলাদা প্রবেশপথ। Demo সরলতার জন্য একটাই
+                dealer account (Rangpur City Distributor) — আসল অ্যাপে
+                প্রতিটা ডিলারের নিজস্ব লগইন থাকবে। */}
+            <button
+              onClick={() => onDealerLogin("D1")}
+              style={{ display: "block", margin: "14px auto 0", background: "transparent", border: `1px solid ${LOGIN_C.glassBorder}`, color: LOGIN_C.textPrimary, borderRadius: 999, padding: "8px 18px", fontSize: 11.5, fontWeight: 600 }}
+            >
+              🏪 Continue as Dealer
+            </button>
+          </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {phase === "success" && user && (
+        <div className="flex-1 flex flex-col items-center justify-center px-8" style={{ animation: "riseIn 0.4s ease", position: "relative", zIndex: 2 }}>
+          <div style={{
+            width: 88, height: 88, borderRadius: "50%",
+            background: `radial-gradient(circle, rgba(63,174,122,0.2), rgba(63,174,122,0.05))`,
+            display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 20,
+            animation: "ringPulse 1.4s ease-out infinite",
+          }}>
+            <span style={{ fontSize: 38 }}>🛡️</span>
+          </div>
+          <div style={{ color: LOGIN_C.textPrimary, fontSize: 19, fontWeight: 700, fontFamily: "Georgia, serif" }}>Welcome, {user.name}</div>
+          {user.via && (
+            <div style={{ color: LOGIN_C.textSecondary, fontSize: 11, marginTop: 4 }}>Unlocked with {user.via}</div>
+          )}
+          <div className="flex items-center gap-2 mt-3" style={{ background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`, borderRadius: 12, padding: "8px 14px" }}>
+            <span>💼</span>
+            <span style={{ color: LOGIN_C.textPrimary, fontSize: 13 }}>{user.role}</span>
+          </div>
+          <div className="flex items-center gap-2 mt-2" style={{ background: LOGIN_C.glass, border: `1px solid ${LOGIN_C.glassBorder}`, borderRadius: 12, padding: "8px 14px" }}>
+            <span>📍</span>
+            <span style={{ color: LOGIN_C.textPrimary, fontSize: 13 }}>{user.geoLabel}</span>
+          </div>
+          <div style={{ color: LOGIN_C.textSecondary, fontSize: 11, marginTop: 18, textAlign: "center" }}>
+            Opening your custom dashboard setup...
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ছোট গোল প্রোগ্রেস রিং — কুইক স্ট্যাটসের সংখ্যাগুলোকে শুধু টেক্সট না রেখে
+// একটা visual gauge দেয়। percent শুধু ভিজ্যুয়াল ইঙ্গিত (ডেমো মান);
+// আসল অ্যাপে এটা real backend থেকে হিসেব করা অনুপাত হবে (যেমন stock level,
+// due vs credit-limit, ইত্যাদি)।
+// ==========================================
+// ডিলার স্ক্রিন — staff dashboard থেকে সম্পূর্ণ আলাদা, সরল ভিউ।
+// ডিলার শুধু: (১) নতুন অর্ডার দিতে পারবে, (২) নিজের অর্ডারের status
+// দেখতে পারবে (Pending/Approved/Rejected) — approve করে তার এলাকার ASM।
+// ==========================================
+const DEALER_PRODUCTS = ["Mohona Masala Tea 1kg", "Mohona Tea Classic 1kg"];
+
+function DealerScreen({ dealerId, onLogout, dealerOrders, setDealerOrders }) {
+  const dealer = DEALER_STOCK.find((d) => d.id === dealerId) || DEALER_STOCK[0];
+  const [product, setProduct] = useState(DEALER_PRODUCTS[0]);
+  const [qty, setQty] = useState("");
+  const [placed, setPlaced] = useState(false);
+
+  const myOrders = dealerOrders.filter((o) => o.dealerId === dealer.id).sort((a, b) => b.id - a.id);
+
+  const placeOrder = () => {
+    const q = parseInt(qty, 10);
+    if (!q || q <= 0) return;
+    setDealerOrders((prev) => [{ id: Date.now(), dealerId: dealer.id, product, qty: q, status: "Pending" }, ...prev]);
+    setQty("");
+    setPlaced(true);
+    setTimeout(() => setPlaced(false), 2500);
+  };
+
+  const statusColor = { Pending: "#F5A623", Approved: "#22A06B", Rejected: "#E24A3B" };
+
+  return (
+    <div style={{
+      width: 390, height: 780, borderRadius: 44, background: "#F4F6FA",
+      border: "8px solid #14100a", boxShadow: "0 30px 90px rgba(0,0,0,0.7)",
+      position: "relative", overflow: "hidden", display: "flex", flexDirection: "column",
+    }}>
+      <div style={{ background: "linear-gradient(160deg, #1E6FA8, #2E8BC9 70%)", padding: "36px 18px 20px" }}>
+        <div className="flex items-center justify-between">
+          <div>
+            <div style={{ color: "rgba(255,255,255,0.8)", fontSize: 10.5 }}>Dealer Portal</div>
+            <div style={{ color: "#fff", fontSize: 15, fontWeight: 700 }}>{dealer.name}</div>
+            <div style={{ color: "rgba(255,255,255,0.85)", fontSize: 11, marginTop: 1 }}>{dealer.district} district, {dealer.division} division</div>
+          </div>
+          <button onClick={onLogout} style={{ background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "6px 10px", color: "#fff", fontSize: 11 }}>Logout</button>
+        </div>
+      </div>
+
+      <div style={{ flex: 1, overflowY: "auto", padding: 18 }}>
+        <div style={{ background: "#fff", borderRadius: 16, padding: 16, boxShadow: "0 4px 16px rgba(0,0,0,0.06)", marginBottom: 18 }}>
+          <div style={{ color: "#1B2430", fontSize: 13.5, fontWeight: 700, marginBottom: 10 }}>Place a new order</div>
+          <div style={{ color: "#7C8698", fontSize: 11, marginBottom: 4 }}>Product</div>
+          <select value={product} onChange={(e) => setProduct(e.target.value)} style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 10px", fontSize: 12.5, marginBottom: 10, color: "#1B2430" }}>
+            {DEALER_PRODUCTS.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+          <div style={{ color: "#7C8698", fontSize: 11, marginBottom: 4 }}>Quantity</div>
+          <input
+            value={qty} onChange={(e) => setQty(e.target.value)} placeholder="e.g. 40" inputMode="numeric"
+            style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 10px", fontSize: 12.5, color: "#1B2430" }}
+          />
+          {placed && <div style={{ color: "#22A06B", fontSize: 11.5, marginTop: 8 }}>✓ Order sent to your Area Manager for approval.</div>}
+          <button onClick={placeOrder} style={{ marginTop: 12, width: "100%", background: "#2E8BC9", color: "#fff", borderRadius: 10, padding: "10px 0", fontSize: 13, fontWeight: 700 }}>
+            Submit order
+          </button>
+        </div>
+
+        <div style={{ color: "#1B2430", fontSize: 13.5, fontWeight: 700, marginBottom: 10 }}>My orders</div>
+        {myOrders.length === 0 && <div style={{ color: "#7C8698", fontSize: 12 }}>No orders placed yet.</div>}
+        {myOrders.map((o) => (
+          <div key={o.id} style={{ background: "#fff", borderRadius: 12, padding: "10px 12px", marginBottom: 8, boxShadow: "0 3px 10px rgba(0,0,0,0.05)" }}>
+            <div className="flex items-center justify-between">
+              <span style={{ color: "#1B2430", fontSize: 12, fontWeight: 700 }}>{o.product}</span>
+              <span style={{ fontSize: 9.5, fontWeight: 700, color: "#fff", background: statusColor[o.status], padding: "2px 9px", borderRadius: 999 }}>{o.status}</span>
+            </div>
+            <div style={{ color: "#7C8698", fontSize: 10.5, marginTop: 2 }}>Qty: {o.qty}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RingStat({ value, label, tone, percent }) {
+  const r = 22, stroke = 5, c = 2 * Math.PI * r;
+  const offset = c * (1 - percent / 100);
+  return (
+    <div style={{ background: DASH_C.card, borderRadius: 14, padding: "10px 10px 8px", boxShadow: "0 3px 12px rgba(0,0,0,0.06)", display: "flex", flexDirection: "column", alignItems: "center" }}>
+      <div style={{ position: "relative", width: 56, height: 56 }}>
+        <svg width={56} height={56} viewBox="0 0 56 56" style={{ transform: "rotate(-90deg)" }}>
+          <circle cx={28} cy={28} r={r} fill="none" stroke="#EEF1F5" strokeWidth={stroke} />
+          <circle cx={28} cy={28} r={r} fill="none" stroke={tone} strokeWidth={stroke} strokeLinecap="round" strokeDasharray={c} strokeDashoffset={offset} style={{ transition: "stroke-dashoffset 0.6s ease" }} />
+        </svg>
+        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: tone, fontSize: 16, fontWeight: 800 }}>{value}</div>
+      </div>
+      <div style={{ marginTop: 4, color: DASH_C.textMute, fontSize: 9.5, textAlign: "center", lineHeight: 1.2 }}>{label}</div>
+    </div>
+  );
+}
+
+// ==========================================
+// বাকি ১৩টা মডিউলের জন্য একটাই shared "generic" স্ক্রিন — প্রতিটা basic
+// কিন্তু সত্যিই কাজ করে (submit করলে state আপডেট হয়, শুধু animation না)।
+// এখন থেকে ধীরে ধীরে প্রতিটাকে আলাদা করে আরও গভীর ফিচারে বানানো হবে।
+// ==========================================
+// ছোট deterministic hash — QR preview grid আর ইউনিক কোড জেনারেট করতে ব্যবহৃত।
+function hashCode(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;
+  return h;
+}
+
+// QR-এর মতো দেখতে একটা deterministic গ্রিড — আসল স্ক্যানযোগ্য QR না, শুধু
+// প্রিভিউ। Android বিল্ডে এটা ZXing লাইব্রেরি দিয়ে আসল QR হবে।
+function QrPreview({ code }) {
+  const size = 14;
+  const h = hashCode(code);
+  const cells = Array.from({ length: size * size }, (_, i) => ((h >> (i % 30)) ^ Math.imul(i + 1, 2654435761)) & 1);
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: `repeat(${size}, 7px)`, gap: 1, background: "#fff", padding: 8, borderRadius: 8, border: "1px solid #E5E9F0", width: "fit-content" }}>
+      {cells.map((b, i) => <div key={i} style={{ width: 7, height: 7, background: b ? "#1B2430" : "#fff" }} />)}
+    </div>
+  );
+}
+
+function GenericModuleScreen({ moduleKey, moduleData, setModuleData, profile, gpsTracking, setGpsTracking, onClose }) {
+  const meta = MODULE_SCREEN_META[moduleKey];
+  const [form, setForm] = useState({});
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const nextId = (arr) => (arr.length ? Math.max(...arr.map((x) => x.id)) + 1 : 1);
+  const updateList = (key, updater) => setModuleData((d) => ({ ...d, [key]: updater(d[key]) }));
+
+  const Row = ({ children }) => (
+    <div style={{ background: DASH_C.card, borderRadius: 14, padding: "12px 14px", marginBottom: 10, boxShadow: "0 3px 10px rgba(0,0,0,0.05)" }}>{children}</div>
+  );
+  const Input = ({ placeholder, value, onChange }) => (
+    <input value={value || ""} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+      style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 12px", fontSize: 12.5, marginBottom: 8, color: DASH_C.textDark }} />
+  );
+  const AddBtn = ({ onClick, children }) => (
+    <button onClick={onClick} style={{ width: "100%", background: DASH_C.sky, color: "#fff", borderRadius: 10, padding: "9px 0", fontSize: 12.5, fontWeight: 700 }}>{children}</button>
+  );
+
+  let body = null;
+
+  if (moduleKey === "sales") {
+    const genCode = (retailer) => `RT-${Math.abs(hashCode(retailer + Date.now())).toString(36).slice(0, 6).toUpperCase()}`;
+    body = (
+      <>
+        <Row>
+          <Input placeholder="Retailer / shop name" value={form.retailer} onChange={(v) => set("retailer", v)} />
+          <Input placeholder="Items (e.g. Masala Tea x20 ctn)" value={form.items} onChange={(v) => set("items", v)} />
+          <Input placeholder="Amount (৳)" value={form.amount} onChange={(v) => set("amount", v)} />
+
+          {/* গ্রাউন্ড-লেভেল ডাটা কালেকশন: দোকানের ছবি + লাইভ GPS ট্যাগ */}
+          <div className="flex items-center gap-2" style={{ marginBottom: 8 }}>
+            <label style={{ flex: 1, textAlign: "center", border: "1px dashed #C7CEDA", borderRadius: 10, padding: "8px 0", fontSize: 11.5, color: DASH_C.textMute, cursor: "pointer" }}>
+              📷 {form.photoUrl ? "Photo captured ✓" : "Capture shop photo"}
+              <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => {
+                const f = e.target.files && e.target.files[0];
+                if (f) set("photoUrl", URL.createObjectURL(f));
+              }} />
+            </label>
+            <button
+              onClick={() => set("gps", { lat: (23 + Math.random()).toFixed(4), lng: (90 + Math.random()).toFixed(4) })}
+              style={{ flex: 1, border: "1px dashed #C7CEDA", borderRadius: 10, padding: "8px 0", fontSize: 11.5, color: DASH_C.textMute }}
+            >
+              📍 {form.gps ? `${form.gps.lat}, ${form.gps.lng} ✓` : "Tag live location"}
+            </button>
+          </div>
+
+          <AddBtn onClick={() => {
+            if (!form.retailer || !form.amount) return;
+            updateList("sales", (l) => [{
+              id: nextId(l), retailer: form.retailer, items: form.items || "—", amount: Number(form.amount), stage: "SO Logged",
+              photoUrl: form.photoUrl || null, gps: form.gps || null, qrCode: genCode(form.retailer),
+            }, ...l]);
+            setForm({});
+          }}>Log retail order</AddBtn>
+        </Row>
+
+        {moduleData.sales.map((o) => (
+          <Row key={o.id}>
+            <div className="flex items-center justify-between">
+              <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{o.retailer}</span>
+              <span style={{ fontSize: 9.5, fontWeight: 700, color: DASH_C.sky, background: "rgba(46,139,201,0.1)", padding: "2px 8px", borderRadius: 999 }}>{o.stage}</span>
+            </div>
+            <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>{o.items} · ৳{o.amount.toLocaleString()}</div>
+            {(o.photoUrl || o.gps) && (
+              <div style={{ color: DASH_C.textMute, fontSize: 10, marginTop: 4 }}>
+                {o.photoUrl && "📷 photo on file"} {o.photoUrl && o.gps && "·"} {o.gps && `📍 ${o.gps.lat}, ${o.gps.lng}`}
+              </div>
+            )}
+            {o.qrCode && (
+              <>
+                <button
+                  onClick={() => set("openQr", form.openQr === o.id ? null : o.id)}
+                  style={{ marginTop: 8, fontSize: 10.5, fontWeight: 700, color: DASH_C.sky, background: "rgba(46,139,201,0.08)", padding: "5px 10px", borderRadius: 8 }}
+                >
+                  {form.openQr === o.id ? "Hide QR" : "🔳 View shop QR code"}
+                </button>
+                {form.openQr === o.id && (
+                  <div style={{ marginTop: 8 }}>
+                    <QrPreview code={o.qrCode} />
+                    <div style={{ color: DASH_C.textDark, fontSize: 11, fontWeight: 700, marginTop: 6, fontFamily: "monospace" }}>{o.qrCode}</div>
+                    <div style={{ color: DASH_C.textMute, fontSize: 9.5, marginTop: 2 }}>Preview only — real scannable QR (ZXing) generates in the Android build. Print this and stick it at the shop; scanning it later pulls up {o.retailer}'s data instantly.</div>
+                    <button
+                      onClick={() => { set("printedId", o.id); setTimeout(() => set("printedId", null), 2000); }}
+                      style={{ marginTop: 6, fontSize: 10.5, fontWeight: 700, color: "#fff", background: DASH_C.sky, padding: "5px 12px", borderRadius: 8 }}
+                    >
+                      🖨️ Print QR sticker
+                    </button>
+                    {form.printedId === o.id && <div style={{ color: DASH_C.success, fontSize: 10.5, marginTop: 4 }}>✓ Sent to printer.</div>}
+                  </div>
+                )}
+              </>
+            )}
+          </Row>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "crm") {
+    body = (
+      <>
+        <Row>
+          <select value={form.channel || "SMS"} onChange={(e) => set("channel", e.target.value)} style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 10px", fontSize: 12.5, marginBottom: 8 }}>
+            <option>SMS</option><option>Robocall</option><option>WhatsApp</option>
+          </select>
+          <Input placeholder="Message" value={form.message} onChange={(v) => set("message", v)} />
+          <AddBtn onClick={() => {
+            if (!form.message) return;
+            updateList("campaigns", (l) => [{ id: nextId(l), channel: form.channel || "SMS", message: form.message, sentCount: 40 + Math.floor(Math.random() * 160) }, ...l]);
+            setForm({});
+          }}>Broadcast to {profile.geoLabel}</AddBtn>
+        </Row>
+        {moduleData.campaigns.map((c) => (
+          <Row key={c.id}>
+            <div className="flex items-center justify-between">
+              <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{c.channel}</span>
+              <span style={{ color: DASH_C.textMute, fontSize: 10.5 }}>{c.sentCount} sent</span>
+            </div>
+            <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>{c.message}</div>
+          </Row>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "inv") {
+    body = (
+      <>
+        <Row>
+          <Input placeholder="Product name" value={form.name} onChange={(v) => set("name", v)} />
+          <Input placeholder="Unit (kg, ctn, pcs)" value={form.unit} onChange={(v) => set("unit", v)} />
+          <Input placeholder="Reorder threshold" value={form.reorderAt} onChange={(v) => set("reorderAt", v)} />
+          <AddBtn onClick={() => {
+            if (!form.name) return;
+            updateList("products", (l) => [{ id: nextId(l), name: form.name, unit: form.unit || "pcs", reorderAt: Number(form.reorderAt) || 0 }, ...l]);
+            setForm({});
+          }}>Add product</AddBtn>
+        </Row>
+        {moduleData.products.map((p) => (
+          <Row key={p.id}>
+            <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{p.name}</span>
+            <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>Unit: {p.unit} · Reorder at: {p.reorderAt}</div>
+          </Row>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "stock") {
+    // দুই ক্যাটাগরি: Production stock vs Store/Warehouse stock — কোম্পানির
+    // সামগ্রিক (দুইটা ক্যাটাগরি একসাথে) স্টক এটা মূলত Admin/Chairman-এর
+    // ফোকাসের জায়গা, SR/ASM/TSM মূলত Store-সাইড (dealer fulfillment) নিয়েই কাজ করে।
+    const cat = form.stockTab || "Store";
+    const movesInCat = moduleData.stockMoves.filter((m) => (m.category || "Store") === cat);
+    const stockOf = (name) => movesInCat.filter((m) => m.product === name).reduce((s, m) => s + (m.type === "IN" ? m.qty : -m.qty), 0);
+    body = (
+      <>
+        <div className="flex gap-2" style={{ marginBottom: 12 }}>
+          {["Store", "Production"].map((t) => (
+            <button key={t} onClick={() => set("stockTab", t)} style={{
+              flex: 1, padding: "8px 0", borderRadius: 10, fontSize: 12, fontWeight: 700,
+              background: cat === t ? DASH_C.sky : "#EEF1F5", color: cat === t ? "#fff" : DASH_C.textMute,
+            }}>{t} Stock</button>
+          ))}
+        </div>
+        {cat === "Production" && (
+          <div style={{ color: DASH_C.textMute, fontSize: 10.5, marginBottom: 10 }}>Raw-material / factory-side stock — mainly tracked in detail by Admin and the Production wing.</div>
+        )}
+        <Row>
+          <select value={form.product || moduleData.products[0]?.name} onChange={(e) => set("product", e.target.value)} style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 10px", fontSize: 12.5, marginBottom: 8 }}>
+            {moduleData.products.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+          </select>
+          <select value={form.type || "IN"} onChange={(e) => set("type", e.target.value)} style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 10px", fontSize: 12.5, marginBottom: 8 }}>
+            <option>IN</option><option>OUT</option>
+          </select>
+          <Input placeholder="Quantity" value={form.qty} onChange={(v) => set("qty", v)} />
+          <AddBtn onClick={() => {
+            const product = form.product || moduleData.products[0]?.name;
+            if (!product || !form.qty) return;
+            updateList("stockMoves", (l) => [{
+              id: nextId(l), product, type: form.type || "IN", qty: Number(form.qty), category: cat,
+              reason: form.type === "OUT" ? (cat === "Production" ? "Sent to store" : "Dealer fulfillment") : (cat === "Production" ? "Raw material received" : "Production output received"),
+            }, ...l]);
+            setForm({});
+          }}>Record {cat.toLowerCase()} movement</AddBtn>
+        </Row>
+        {moduleData.products.map((p) => (
+          <div key={p.id} style={{ display: "flex", justifyContent: "space-between", padding: "4px 4px", marginBottom: 4 }}>
+            <span style={{ color: DASH_C.textDark, fontSize: 12 }}>{p.name}</span>
+            <span style={{ color: stockOf(p.name) <= p.reorderAt ? DASH_C.danger : DASH_C.success, fontSize: 12, fontWeight: 700 }}>{stockOf(p.name)} {p.unit}</span>
+          </div>
+        ))}
+        <div style={{ color: DASH_C.textDark, fontSize: 12, fontWeight: 700, margin: "10px 0 6px" }}>{cat} history</div>
+        {movesInCat.map((m) => (
+          <Row key={m.id}>
+            <div className="flex items-center justify-between">
+              <span style={{ color: DASH_C.textDark, fontSize: 12 }}>{m.product}</span>
+              <span style={{ color: m.type === "IN" ? DASH_C.success : DASH_C.danger, fontSize: 12, fontWeight: 700 }}>{m.type === "IN" ? "+" : "−"}{m.qty}</span>
+            </div>
+            <div style={{ color: DASH_C.textMute, fontSize: 10.5, marginTop: 2 }}>{m.reason}</div>
+          </Row>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "prod") {
+    body = (
+      <>
+        <Row>
+          <Input placeholder="Cycle type (e.g. Spray Dryer 30kg)" value={form.type} onChange={(v) => set("type", v)} />
+          <Input placeholder="Input (kg)" value={form.input} onChange={(v) => set("input", v)} />
+          <Input placeholder="Output (kg)" value={form.output} onChange={(v) => set("output", v)} />
+          <AddBtn onClick={() => {
+            if (!form.type || !form.input || !form.output) return;
+            updateList("batches", (l) => [{ id: nextId(l), type: form.type, input: Number(form.input), output: Number(form.output), gatepass: false }, ...l]);
+            setForm({});
+          }}>Add batch</AddBtn>
+        </Row>
+        {moduleData.batches.map((b) => (
+          <Row key={b.id}>
+            <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{b.type}</span>
+            <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>{b.input}kg → {b.output}kg ({((b.output / b.input) * 100).toFixed(1)}% yield)</div>
+            {b.gatepass ? (
+              <span style={{ fontSize: 10, fontWeight: 700, color: DASH_C.success }}>✓ Gatepass received</span>
+            ) : (
+              <button onClick={() => updateList("batches", (l) => l.map((x) => (x.id === b.id ? { ...x, gatepass: true } : x)))} style={{ marginTop: 6, fontSize: 10.5, fontWeight: 700, color: "#fff", background: DASH_C.sky, padding: "5px 10px", borderRadius: 8 }}>
+                Receive gatepass
+              </button>
+            )}
+          </Row>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "hr") {
+    body = moduleData.payroll.map((p) => (
+      <Row key={p.id}>
+        <div className="flex items-center justify-between">
+          <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{p.name}</span>
+          <span style={{ color: DASH_C.textMute, fontSize: 10.5 }}>{p.designation}</span>
+        </div>
+        <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>Target achievement: {Math.round((p.achieved / p.target) * 100)}%</div>
+        <div style={{ color: DASH_C.sky, fontSize: 13, fontWeight: 700, fontFamily: "monospace", marginTop: 2 }}>৳{p.netPay.toLocaleString()} <span style={{ color: DASH_C.textMute, fontSize: 10, fontWeight: 400 }}>net payable</span></div>
+      </Row>
+    ));
+  }
+
+  if (moduleKey === "tasks") {
+    body = (
+      <>
+        <Row>
+          <Input placeholder="Task title" value={form.title} onChange={(v) => set("title", v)} />
+          <Input placeholder="Assign to (e.g. SR — Rafiq)" value={form.assignee} onChange={(v) => set("assignee", v)} />
+          <AddBtn onClick={() => {
+            if (!form.title) return;
+            updateList("tasks", (l) => [{ id: nextId(l), title: form.title, assignee: form.assignee || "Unassigned", done: false }, ...l]);
+            setForm({});
+          }}>Add task</AddBtn>
+        </Row>
+        {moduleData.tasks.map((t) => (
+          <Row key={t.id}>
+            <div className="flex items-center gap-2">
+              <input type="checkbox" checked={t.done} onChange={() => updateList("tasks", (l) => l.map((x) => (x.id === t.id ? { ...x, done: !x.done } : x)))} />
+              <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 600, textDecoration: t.done ? "line-through" : "none" }}>{t.title}</span>
+            </div>
+            <div style={{ color: DASH_C.textMute, fontSize: 10.5, marginTop: 2, marginLeft: 24 }}>{t.assignee}</div>
+          </Row>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "approval") {
+    body = moduleData.approvals.map((a) => (
+      <Row key={a.id}>
+        <div className="flex items-center justify-between">
+          <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{a.type}</span>
+          <span style={{ fontSize: 9.5, fontWeight: 700, color: a.status === "Pending" ? "#8a5a00" : a.status === "Approved" ? DASH_C.success : DASH_C.danger, background: a.status === "Pending" ? "rgba(245,166,35,0.12)" : a.status === "Approved" ? "rgba(34,160,107,0.1)" : "rgba(226,74,59,0.1)", padding: "2px 8px", borderRadius: 999 }}>{a.status}</span>
+        </div>
+        <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>{a.from}</div>
+        <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 2 }}>{a.detail}</div>
+        {a.status === "Pending" && (
+          <div className="flex gap-2" style={{ marginTop: 8 }}>
+            <button onClick={() => updateList("approvals", (l) => l.map((x) => (x.id === a.id ? { ...x, status: "Approved" } : x)))} style={{ flex: 1, background: DASH_C.success, color: "#fff", fontSize: 11, fontWeight: 700, borderRadius: 8, padding: "6px 0" }}>Approve</button>
+            <button onClick={() => updateList("approvals", (l) => l.map((x) => (x.id === a.id ? { ...x, status: "Rejected" } : x)))} style={{ flex: 1, background: "transparent", border: `1px solid ${DASH_C.danger}`, color: DASH_C.danger, fontSize: 11, fontWeight: 700, borderRadius: 8, padding: "6px 0" }}>Reject</button>
+          </div>
+        )}
+      </Row>
+    ));
+  }
+
+  if (moduleKey === "bill") {
+    body = (
+      <>
+        <Row>
+          <Input placeholder="Dealer name" value={form.dealer} onChange={(v) => set("dealer", v)} />
+          <Input placeholder="Invoice amount (৳)" value={form.invAmount} onChange={(v) => set("invAmount", v)} />
+          <AddBtn onClick={() => {
+            if (!form.dealer || !form.invAmount) return;
+            const amt = Number(form.invAmount);
+            updateList("invoices", (l) => [{ id: nextId(l), dealer: form.dealer, amount: amt, due: amt, paid: false }, ...l]);
+            setForm({});
+          }}>Create invoice</AddBtn>
+        </Row>
+        {moduleData.invoices.map((inv) => (
+          <Row key={inv.id}>
+            <div className="flex items-center justify-between">
+              <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{inv.dealer}</span>
+              <span style={{ fontSize: 9.5, fontWeight: 700, color: inv.due <= 0 ? DASH_C.success : "#8a5a00", background: inv.due <= 0 ? "rgba(34,160,107,0.1)" : "rgba(245,166,35,0.12)", padding: "2px 8px", borderRadius: 999 }}>
+                {inv.due <= 0 ? "Cleared" : "Due"}
+              </span>
+            </div>
+            <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>Invoice ৳{inv.amount.toLocaleString()} · Current due ৳{Math.max(0, inv.due).toLocaleString()}</div>
+            <div className="flex gap-2" style={{ marginTop: 8 }}>
+              <button
+                onClick={() => {
+                  const amt = Number(window.prompt(`Collect how much from ${inv.dealer}? (due: ৳${inv.due})`, ""));
+                  if (!amt || amt <= 0) return;
+                  updateList("invoices", (l) => l.map((x) => (x.id === inv.id ? { ...x, due: Math.max(0, x.due - amt), paid: x.due - amt <= 0 } : x)));
+                }}
+                style={{ flex: 1, fontSize: 10.5, fontWeight: 700, color: "#fff", background: DASH_C.success, padding: "6px 0", borderRadius: 8 }}
+              >
+                Collect due payment
+              </button>
+              <button
+                onClick={() => {
+                  const amt = Number(window.prompt(`Add new due for ${inv.dealer} (e.g. fresh credit sale):`, ""));
+                  if (!amt || amt <= 0) return;
+                  updateList("invoices", (l) => l.map((x) => (x.id === inv.id ? { ...x, due: x.due + amt, paid: false } : x)));
+                }}
+                style={{ flex: 1, fontSize: 10.5, fontWeight: 700, color: DASH_C.textDark, background: "#EEF1F5", padding: "6px 0", borderRadius: 8 }}
+              >
+                Add new due
+              </button>
+            </div>
+          </Row>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "market") {
+    body = (
+      <>
+        <Row><div style={{ color: DASH_C.textDark, fontSize: 12.5 }}>{profile.insight}</div></Row>
+        {[
+          { name: "Khulna", pct: 18 }, { name: "Rangpur", pct: 12 }, { name: "Barishal", pct: 4 }, { name: "Sylhet", pct: -6 },
+        ].map((z) => (
+          <div key={z.name} className="flex items-center justify-between" style={{ padding: "8px 4px" }}>
+            <span style={{ color: DASH_C.textDark, fontSize: 12.5 }}>{z.name}</span>
+            <span style={{ color: z.pct >= 0 ? DASH_C.success : DASH_C.danger, fontSize: 12.5, fontWeight: 700 }}>{z.pct > 0 ? "+" : ""}{z.pct}% vs forecast</span>
+          </div>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "report") {
+    body = (
+      <>
+        <Row>
+          <div style={{ color: DASH_C.textMute, fontSize: 11 }}>Target vs Achieved — {profile.geoLabel}</div>
+          <div style={{ color: DASH_C.textDark, fontSize: 18, fontWeight: 800, fontFamily: "monospace", marginTop: 4 }}>
+            ৳{profile.achieved.toLocaleString()} <span style={{ color: DASH_C.textMute, fontSize: 12, fontWeight: 500 }}>/ {profile.target.toLocaleString()}</span>
+          </div>
+        </Row>
+        <Row><div className="flex items-center justify-between"><span style={{ fontSize: 12 }}>Pending orders</span><span style={{ fontWeight: 700 }}>{profile.pendingOrders}</span></div></Row>
+        <Row><div className="flex items-center justify-between"><span style={{ fontSize: 12 }}>Due (৳ lakh)</span><span style={{ fontWeight: 700 }}>{profile.dueLakh.toFixed(1)}</span></div></Row>
+      </>
+    );
+  }
+
+  if (moduleKey === "ai") {
+    const ask = () => {
+      if (!form.q || !form.q.trim()) return;
+      const q = form.q.toLowerCase();
+      const a = q.includes("margin") || q.includes("profit")
+        ? "Discount stacking is the main driver — averaging 9.2% against a 6% target this month."
+        : q.includes("stock") || q.includes("shortage")
+        ? "Based on current dealer stock, Rangpur City Distributor needs the most urgent restock."
+        : "Based on current sales, credit-risk, and attendance data, nothing critical outside what's already flagged.";
+      updateList("boardroom", (l) => [...l, { q: form.q, a }]);
+      set("q", "");
+    };
+    body = (
+      <>
+        {moduleData.boardroom.map((h, i) => (
+          <div key={i} className="flex flex-col gap-2" style={{ marginBottom: 10 }}>
+            <div style={{ alignSelf: "flex-end", background: "rgba(46,139,201,0.1)", color: DASH_C.textDark, borderRadius: "14px 14px 2px 14px", padding: "8px 12px", fontSize: 12, maxWidth: "85%" }}>{h.q}</div>
+            <div style={{ alignSelf: "flex-start", background: DASH_C.card, borderRadius: "14px 14px 14px 2px", padding: "8px 12px", fontSize: 12, maxWidth: "85%" }}>{h.a}</div>
+          </div>
+        ))}
+        <div className="flex items-center gap-2" style={{ marginTop: 8 }}>
+          <input value={form.q || ""} onChange={(e) => set("q", e.target.value)} placeholder="Ask about margin, stock, zones…"
+            style={{ flex: 1, border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 12px", fontSize: 12.5 }} />
+          <button onClick={ask} style={{ background: DASH_C.sky, borderRadius: 10, padding: "9px 14px", color: "#fff", fontSize: 12.5, fontWeight: 700 }}>Ask</button>
+        </div>
+      </>
+    );
+  }
+
+  if (moduleKey === "gps") {
+    body = (
+      <>
+        <Row>
+          <div className="flex items-center justify-between">
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: DASH_C.textDark }}>Live tracking</span>
+            <button
+              onClick={() => {
+                const next = !gpsTracking;
+                setGpsTracking(next);
+                if (next) updateList("checkpoints", (l) => [...l, { id: nextId(l), time: new Date().toLocaleTimeString() }]);
+              }}
+              style={{ background: gpsTracking ? DASH_C.danger : DASH_C.success, color: "#fff", fontSize: 11, fontWeight: 700, padding: "6px 14px", borderRadius: 999 }}
+            >
+              {gpsTracking ? "Stop" : "Start"}
+            </button>
+          </div>
+          <div style={{ color: DASH_C.textMute, fontSize: 10.5, marginTop: 6 }}>
+            {gpsTracking ? `Tracking active — ${moduleData.checkpoints.length} checkpoint(s) recorded` : "Real device GPS activates here in the Android build."}
+          </div>
+        </Row>
+        {moduleData.checkpoints.map((c) => (
+          <div key={c.id} style={{ color: DASH_C.textMute, fontSize: 11, padding: "4px 4px" }}>• Checkpoint at {c.time}</div>
+        ))}
+      </>
+    );
+  }
+
+  if (moduleKey === "courier") {
+    const AUTO_STAGES = ["Picked Up", "In Transit", "Out for Delivery", "Delivered"];
+    const courierOf = (id) => moduleData.couriers.find((c) => c.id === id);
+    body = (
+      <>
+        <div style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>Courier partners</div>
+        {moduleData.couriers.map((c) => (
+          <div key={c.id} className="flex items-center justify-between" style={{ padding: "6px 4px" }}>
+            <span style={{ color: DASH_C.textDark, fontSize: 12 }}>{c.name}</span>
+            <span style={{ fontSize: 9.5, fontWeight: 700, color: c.hasApi ? DASH_C.success : "#8a5a00", background: c.hasApi ? "rgba(34,160,107,0.1)" : "rgba(245,166,35,0.12)", padding: "2px 8px", borderRadius: 999 }}>
+              {c.hasApi ? "API connected" : "Manual (no API)"}
+            </span>
+          </div>
+        ))}
+
+        <div style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700, margin: "14px 0 8px" }}>New shipment</div>
+        <Row>
+          <Input placeholder="Dealer / retailer name" value={form.shipDealer} onChange={(v) => set("shipDealer", v)} />
+          <select value={form.shipCourier || moduleData.couriers[0]?.id} onChange={(e) => set("shipCourier", Number(e.target.value))} style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 10px", fontSize: 12.5, marginBottom: 8 }}>
+            {moduleData.couriers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <AddBtn onClick={() => {
+            if (!form.shipDealer) return;
+            const courierId = form.shipCourier || moduleData.couriers[0]?.id;
+            const c = courierOf(courierId);
+            updateList("shipments", (l) => [{
+              id: nextId(l), courierId, dealer: form.shipDealer,
+              trackingId: c?.hasApi ? `${c.name.slice(0, 2).toUpperCase()}-${10000 + nextId(l)}` : "—",
+              status: "Picked Up",
+            }, ...l]);
+            setForm({});
+          }}>Book shipment</AddBtn>
+        </Row>
+
+        <div style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700, margin: "14px 0 8px" }}>Shipments</div>
+        {moduleData.shipments.map((s) => {
+          const c = courierOf(s.courierId);
+          return (
+            <Row key={s.id}>
+              <div className="flex items-center justify-between">
+                <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{s.dealer}</span>
+                <span style={{ fontSize: 9.5, fontWeight: 700, color: s.status === "Delivered" ? DASH_C.success : DASH_C.sky, background: s.status === "Delivered" ? "rgba(34,160,107,0.1)" : "rgba(46,139,201,0.1)", padding: "2px 8px", borderRadius: 999 }}>{s.status}</span>
+              </div>
+              <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>
+                {c?.name} {s.trackingId !== "—" && `· Tracking: ${s.trackingId}`}
+              </div>
+              {c?.hasApi ? (
+                <button
+                  onClick={() => {
+                    const idx = AUTO_STAGES.indexOf(s.status);
+                    const next = AUTO_STAGES[Math.min(idx + 1, AUTO_STAGES.length - 1)];
+                    updateList("shipments", (l) => l.map((x) => (x.id === s.id ? { ...x, status: next } : x)));
+                  }}
+                  style={{ marginTop: 6, fontSize: 10.5, fontWeight: 700, color: DASH_C.sky, background: "rgba(46,139,201,0.08)", padding: "5px 10px", borderRadius: 8 }}
+                >
+                  🔄 Refresh API status
+                </button>
+              ) : (
+                <select
+                  value={s.status} onChange={(e) => updateList("shipments", (l) => l.map((x) => (x.id === s.id ? { ...x, status: e.target.value } : x)))}
+                  style={{ marginTop: 6, border: "1px solid #E5E9F0", borderRadius: 8, padding: "5px 8px", fontSize: 11 }}
+                >
+                  {AUTO_STAGES.map((st) => <option key={st}>{st}</option>)}
+                </select>
+              )}
+            </Row>
+          );
+        })}
+        <div style={{ color: DASH_C.textMute, fontSize: 10, marginTop: 4 }}>API couriers auto-refresh their stage; traditional couriers without an API are updated by hand by whoever hands off the package.</div>
+      </>
+    );
+  }
+
+  return (
+    <div style={{ position: "absolute", inset: 0, zIndex: 95, background: "rgba(0,0,0,0.4)" }} onClick={onClose}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "85%",
+          background: DASH_C.bgBody, borderRadius: "22px 22px 0 0", display: "flex", flexDirection: "column",
+          boxShadow: "0 -12px 40px rgba(0,0,0,0.3)", animation: "riseIn 0.3s ease",
+        }}
+      >
+        <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky})`, padding: "16px 18px", borderRadius: "22px 22px 0 0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <span className="flex items-center gap-2">
+            <span style={{ fontSize: 16 }}>{meta.icon}</span>
+            <span style={{ color: "#fff", fontSize: 14.5, fontWeight: 700 }}>{meta.title}</span>
+          </span>
+          <button onClick={onClose} style={{ background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "2px 8px", color: "#fff" }}>✕</button>
+        </div>
+        <div style={{ flex: 1, overflowY: "auto", padding: 18 }}>{body}</div>
+      </div>
+    </div>
+  );
+}
+
+function MainDashboard({ activeEmployeeId, onLogout, dealerOrders, setDealerOrders, vacantEmployeeIds, setVacantEmployeeIds, demoUsers, setDemoUsers, deviceLocked, setDeviceLocked, setFailedAttempts }) {
+  const [employeeId, setEmployeeId] = useState(activeEmployeeId);
+  const [roleMenu, setRoleMenu] = useState(false);
+  const [roleSearch, setRoleSearch] = useState("");
+  const [drawer, setDrawer] = useState(false);
+  const [showSales, setShowSales] = useState(false);
+  const [countUp, setCountUp] = useState(0);
+  const [pressed, setPressed] = useState(null);
+  // Chairman announcement slot: uploaded PNG/GIF preview + caption.
+  // Prototype-only: stores an object-URL in memory (real app uploads to backend storage).
+  const [notice, setNotice] = useState(null); // { url, caption } | null
+  const noticeInputRef = useRef(null);
+
+  const handleNoticeUpload = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    setNotice({ url, caption: file.name.replace(/\.[^/.]+$/, "") });
+  };
+
+  // Complaint Box: everyone below Chairman can submit; Chairman sees every
+  // submission in one inbox. Prototype-only in-memory list (real app: backend
+  // table, and probably a push-notification to the Chairman on new entries).
+  const [complaintBoxOpen, setComplaintBoxOpen] = useState(false);
+  const [accessPanelOpen, setAccessPanelOpen] = useState(false);
+  const [reorderConfirm, setReorderConfirm] = useState(null); // string | null — which product+dealer was just reordered
+  const [dealerModuleOpen, setDealerModuleOpen] = useState(false);
+  const [notifyModuleOpen, setNotifyModuleOpen] = useState(false);
+  const [vacancyPanelOpen, setVacancyPanelOpen] = useState(false);
+  const [accountsPanelOpen, setAccountsPanelOpen] = useState(false);
+  const [justResetPin, setJustResetPin] = useState(null); // { employeeName, newPin } | null — shown once after a reset
+
+  const resetPin = (oldPin) => {
+    const newPin = String(Math.floor(10000 + Math.random() * 90000)); // random 5-digit
+    setDemoUsers((prev) => {
+      const { [oldPin]: entry, ...rest } = prev;
+      return { ...rest, [newPin]: entry };
+    });
+    const emp = EMPLOYEE_DIRECTORY.find((e) => e.id === demoUsers[oldPin]?.employeeId);
+    setJustResetPin({ employeeName: emp?.name || "this account", newPin });
+  };
+  const [vacancySearch, setVacancySearch] = useState("");
+
+  // ================= বাকি ১৩টা মডিউল "চালু" করার জন্য =================
+  // openModuleKey: এখন কোন মডিউল স্ক্রিন খোলা (complaint/dealer/notify ছাড়া
+  // বাকি সব একটাই generic renderer শেয়ার করে, যাতে ১৩টা আলাদা মোডাল না
+  // লিখে সংক্ষিপ্ত রাখা যায়। প্রতিটাই বেসিক কিন্তু সত্যিই কাজ করে —
+  // যোগ/সাবমিট করলে state আপডেট হয়, placeholder animation-only না।
+  const [openModuleKey, setOpenModuleKey] = useState(null);
+  const [moduleData, setModuleData] = useState({
+    sales: [
+      { id: 1, retailer: "Green Valley Store", items: "Masala Tea x40 ctn", amount: 48000, stage: "SO Logged" },
+    ],
+    campaigns: [{ id: 1, channel: "SMS", message: "Eid special offer — 5% extra on bulk orders", sentCount: 128 }],
+    products: [
+      { id: 1, name: "Mohona Masala Tea 1kg", unit: "kg", reorderAt: 30 },
+      { id: 2, name: "Mohona Tea Classic 1kg", unit: "kg", reorderAt: 20 },
+    ],
+    stockMoves: [{ id: 1, product: "Mohona Masala Tea 1kg", type: "IN", qty: 200, reason: "Production output" }],
+    batches: [{ id: 1, type: "Spray Dryer 30kg", input: 30, output: 24.5, gatepass: false }],
+    tasks: [{ id: 1, title: "Visit 5 shops in Notun Bazar", assignee: "SR", done: false }],
+    approvals: [{ id: 1, type: "Discount request", from: "SR — Rafiq Hasan", detail: "8% discount for New Bazar Traders (target: 6%)", status: "Pending" }],
+    invoices: [{ id: 1, dealer: "Barishal Central Dealer", amount: 19950, due: 185000, paid: false }],
+    payroll: [
+      { id: 1, name: "Rafiq Hasan", designation: "SR", target: 500000, achieved: 460000, netPay: 24430 },
+      { id: 2, name: "Mahmudul Islam", designation: "ASM", target: 2500000, achieved: 1980000, netPay: 62150 },
+    ],
+    boardroom: [{ q: "Why is Barishal margin dropping?", a: "Dealer discounts are averaging 9.2% against a 6% target this month." }],
+    checkpoints: [],
+    // কুরিয়ার পার্টনার — কিছুর API আছে (auto-tracking), কিছুর নাই (manual status)
+    couriers: [
+      { id: 1, name: "Pathao Courier", hasApi: true },
+      { id: 2, name: "Sundarban Courier", hasApi: true },
+      { id: 3, name: "Local Van Service (Rangpur)", hasApi: false },
+    ],
+    shipments: [
+      { id: 1, courierId: 1, dealer: "Barishal Central Dealer", trackingId: "PC-88213", status: "In Transit" },
+      { id: 2, courierId: 3, dealer: "Rangpur City Distributor", trackingId: "—", status: "Picked Up" },
+    ],
+  });
+  const [gpsTracking, setGpsTracking] = useState(false);
+  const [complaints, setComplaints] = useState([
+    { id: 1, fromRole: "SR", fromName: "Rafiq Hasan", subject: "Delivery van shortage — Barisal", message: "Only 1 van for 3 routes this week, deliveries are 2 days late.", anonymous: false, status: "Open" },
+    { id: 2, fromRole: "TSM", fromName: "Anonymous", subject: "Commission calculation dispute", message: "This month's commission looks lower than the agreed slab. Please review.", anonymous: true, status: "Open" },
+  ]);
+  const [cbSubject, setCbSubject] = useState("");
+  const [cbMessage, setCbMessage] = useState("");
+  const [cbAnonymous, setCbAnonymous] = useState(false);
+  const [cbSubmitted, setCbSubmitted] = useState(false);
+
+  const submitComplaint = () => {
+    if (!cbSubject.trim() || !cbMessage.trim()) return;
+    setComplaints((prev) => [
+      { id: Date.now(), fromRole: role, fromName: cbAnonymous ? "Anonymous" : "You", subject: cbSubject, message: cbMessage, anonymous: cbAnonymous, status: "Open" },
+      ...prev,
+    ]);
+    setCbSubject(""); setCbMessage(""); setCbAnonymous(false);
+    setCbSubmitted(true);
+    setTimeout(() => setCbSubmitted(false), 2500);
+  };
+
+  const resolveComplaint = (id) => {
+    setComplaints((prev) => prev.map((c) => (c.id === id ? { ...c, status: c.status === "Open" ? "Resolved" : "Open" } : c)));
+  };
+
+  const toggleVacant = (empId) => {
+    setVacantEmployeeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(empId)) next.delete(empId); else next.add(empId);
+      return next;
+    });
+  };
+
+  // লগইন employee চেঞ্জ হলে যাতে সিঙ্ক হয়
+  useEffect(() => {
+    setEmployeeId(activeEmployeeId);
+  }, [activeEmployeeId]);
+
+  // currentEmployee-ই এখন single source of truth: role (designation tier)
+  // সরাসরি এই নির্দিষ্ট মানুষের রেকর্ড থেকে derive হয়, আর profile মানেই
+  // তার নিজের geo+target+achievement — আলাদা SAMPLE_PROFILES lookup আর লাগে না।
+  const currentEmployee = EMPLOYEE_DIRECTORY.find((e) => e.id === employeeId) || EMPLOYEE_DIRECTORY[EMPLOYEE_DIRECTORY.length - 1];
+  const role = currentEmployee.role;
+  const profile = currentEmployee;
+  const currentRoleData = ROLES[role] || ROLES["Chairman"];
+  // vacancy cascade, per-employee: এই নির্দিষ্ট মানুষ ঠিক কোন কোন vacant
+  // employee-র দায়িত্ব এখন কভার করছে (geo মিলিয়ে, শুধু tier না)।
+  const coveredEmployees = EMPLOYEE_DIRECTORY.filter(
+    (e) => vacantEmployeeIds.has(e.id) && findCoveringEmployee(e, vacantEmployeeIds)?.id === currentEmployee.id
+  );
+  const myDealers = DEALER_STOCK.filter((d) => {
+    if (profile.geo.district) return d.division === profile.geo.division && d.district === profile.geo.district;
+    if (profile.geo.division) return d.division === profile.geo.division;
+    return true; // national/company-wide roles see every dealer
+  });
+  // stock-shortage alerts, derived from myDealers — same geo scoping rule,
+  // shared by both "Dealers & Stock" (for those who manage dealers) and
+  // "Notifications" (everyone, SR included, so low-stock news still reaches
+  // the field even though SR itself doesn't manage dealer accounts).
+  const myStockAlerts = myDealers.flatMap((d) =>
+    d.products.filter((p) => p.qty <= p.reorderAt).map((p) => ({ dealer: d, product: p }))
+  );
+  const allowed = currentRoleData.allowed || [];
+  const visibleModules = MODULES.filter((m) => allowed.includes(m.key));
+
+  useEffect(() => {
+    if (!showSales) return;
+    let v = 0;
+    const step = profile.achieved / 30;
+    const t = setInterval(() => {
+      v += step;
+      if (v >= profile.achieved) { v = profile.achieved; clearInterval(t); }
+      setCountUp(Math.floor(v));
+    }, 22);
+    return () => clearInterval(t);
+  }, [showSales]);
+
+  return (
+    <div style={{
+      width: 390, height: 780, borderRadius: 44, background: DASH_C.bgBody,
+      border: "8px solid #14100a", boxShadow: "0 30px 90px rgba(0,0,0,0.7)",
+      position: "relative", overflow: "hidden", display: "flex", flexDirection: "column",
+    }}>
+      {/* এনিমেটেড ব্যাকগ্রাউন্ড ব্লব + সোনার সমুদ্র (পুরো ড্যাশবোর্ডের পেছনে, z-index সবচেয়ে নিচে) */}
+      <div style={{ position: "absolute", inset: 0, zIndex: 0, pointerEvents: "none" }}>
+        <div style={{ position: "absolute", top: 200, left: -70, width: 240, height: 240, borderRadius: "50%", background: "radial-gradient(circle, rgba(46,139,201,0.14), transparent 70%)", animation: "blobDrift1 8s ease-in-out infinite alternate" }} />
+        <div style={{ position: "absolute", bottom: 140, right: -80, width: 260, height: 260, borderRadius: "50%", background: "radial-gradient(circle, rgba(212,175,106,0.18), transparent 70%)", animation: "blobDrift2 10s ease-in-out infinite alternate" }} />
+        <div style={{ position: "absolute", top: 420, left: 120, width: 180, height: 180, borderRadius: "50%", background: "radial-gradient(circle, rgba(248,87,166,0.10), transparent 70%)", animation: "blobDrift3 12s ease-in-out infinite alternate" }} />
+
+        <div style={{ position: "absolute", left: 0, right: 0, bottom: 60, height: 170, overflow: "hidden" }}>
+          <div style={{ position: "absolute", inset: 0, background: "linear-gradient(180deg, transparent, rgba(212,175,106,0.10))" }} />
+          <svg viewBox="0 0 780 120" preserveAspectRatio="none" style={{ position: "absolute", bottom: 58, left: 0, width: "200%", height: 90, animation: "wavePan 13s linear infinite", opacity: 0.13 }}>
+            <path d="M0,60 C 130,20 260,100 390,60 C 520,20 650,100 780,60 L780,120 L0,120 Z" fill="#8a6a30" />
+          </svg>
+          <svg viewBox="0 0 780 120" preserveAspectRatio="none" style={{ position: "absolute", bottom: 28, left: 0, width: "200%", height: 100, animation: "wavePan 9s linear infinite", opacity: 0.18 }}>
+            <path d="M0,60 C 130,25 260,95 390,60 C 520,25 650,95 780,60 L780,120 L0,120 Z" fill="#D4AF6A" />
+          </svg>
+          <svg viewBox="0 0 780 120" preserveAspectRatio="none" style={{ position: "absolute", bottom: 0, left: 0, width: "200%", height: 105, animation: "wavePan 6.5s linear infinite", opacity: 0.26 }}>
+            <path d="M0,60 C 130,20 260,100 390,60 C 520,20 650,100 780,60 L780,120 L0,120 Z" fill="#F3D998" />
+          </svg>
+        </div>
+      </div>
+
+      {/*
+        হেডার — বাগ ফিক্স: আগে paddingBottom:64 থাকায় হেডারের নিচে অনেকটা খালি
+        নীল জায়গা তৈরি হচ্ছিল, আর হেডার-থেকে-বডির মসৃণ ট্রানজিশনটাও ছিল না।
+        এখন paddingBottom কমিয়ে + হেডারের একদম নিচে সোনালি ঢেউয়ের স্ট্রিপ যোগ
+        করে (লগইন স্ক্রিনের সাথে ভিজ্যুয়াল ধারাবাহিকতা রেখে) ঠিক করা হলো।
+      */}
+      <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky} 70%)`, paddingTop: 30, paddingBottom: 34, position: "relative", flexShrink: 0, zIndex: 2 }}>
+        <div className="flex items-center justify-between px-5">
+          <div className="flex items-center gap-3">
+            <div style={{
+              width: 42, height: 42, borderRadius: "50%",
+              background: `linear-gradient(135deg, ${DASH_C.goldBright}, ${DASH_C.gold} 60%, ${DASH_C.goldDeep})`,
+              display: "flex", alignItems: "center", justifyContent: "center",
+              boxShadow: "0 4px 14px rgba(212,175,106,0.5)", flexShrink: 0,
+            }}>
+              <span style={{ color: "#241a08", fontWeight: 800, fontSize: 13, fontFamily: "Georgia, serif" }}>ABM</span>
+            </div>
+            <div>
+              <div style={{ color: "#fff", fontSize: 14.5, fontWeight: 700 }}>{currentEmployee.name}</div>
+              <button onClick={() => { setRoleMenu(!roleMenu); }} className="flex items-center gap-1" style={{ background: 'transparent' }}>
+                <span style={{ color: "rgba(255,255,255,0.9)", fontSize: 11 }}>{role} · {profile.geoLabel}</span>
+                <span style={{ color: "#fff", fontSize: 10 }}>▼</span>
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center gap-4">
+            <button onClick={() => setNotifyModuleOpen(true)} style={{ position: "relative", background: "transparent" }}>
+              <span style={{ fontSize: 20, display: "inline-block", animation: myStockAlerts.length > 0 ? "bellRing 3s ease-in-out infinite" : "none" }}>🔔</span>
+              {myStockAlerts.length > 0 && (
+                <div style={{ position: "absolute", top: -3, right: -4, width: 14, height: 14, borderRadius: 7, background: "#FF5E62", color: "#fff", fontSize: 8.5, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center" }}>{myStockAlerts.length}</div>
+              )}
+            </button>
+            <button onClick={() => setDrawer(true)} style={{ background: "rgba(255,255,255,0.16)", borderRadius: 10, padding: 6 }}>
+              <span style={{ color: "#fff", fontSize: 18, lineHeight: 1 }}>☰</span>
+            </button>
+          </div>
+        </div>
+
+        {/* হেডারের নিচে সোনালি ঢেউয়ের স্ট্রিপ — লগইন স্ক্রিনের সাথে ধারাবাহিকতা, আর একটা পরিষ্কার সীমারেখা তৈরি করে যাতে কিছু "চাপা পড়া" মনে না হয় */}
+        <svg viewBox="0 0 780 40" preserveAspectRatio="none" style={{ position: "absolute", bottom: -1, left: 0, width: "200%", height: 26, animation: "wavePan 9s linear infinite" }}>
+          <defs>
+            <linearGradient id="header-wave" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor={DASH_C.goldDeep} />
+              <stop offset="50%" stopColor={DASH_C.goldBright} />
+              <stop offset="100%" stopColor={DASH_C.goldDeep} />
+            </linearGradient>
+          </defs>
+          <path d="M0,20 C 130,0 260,40 390,20 C 520,0 650,40 780,20 L780,40 L0,40 Z" fill="url(#header-wave)" opacity="0.85" />
+        </svg>
+      </div>
+
+      {/* রোল ড্রপডাউন — এখন ২০০+ employee (পুরো ৬৪ জেলা কভার করায়), তাই সার্চ বক্স যোগ করা হলো */}
+      {roleMenu && (
+        <>
+          <div onClick={() => setRoleMenu(false)} style={{ position: "absolute", inset: 0, zIndex: 58 }} />
+          <div style={{ position: "absolute", top: 84, left: 20, right: 20, zIndex: 60, background: "#fff", borderRadius: 12, boxShadow: "0 10px 30px rgba(0,0,0,0.25)", overflow: "hidden", display: "flex", flexDirection: "column", maxHeight: 340 }}>
+            <input
+              value={roleSearch} onChange={(e) => setRoleSearch(e.target.value)} placeholder="Search name, role, or district…" autoFocus
+              style={{ border: "none", borderBottom: "1px solid #EEF1F5", padding: "10px 14px", fontSize: 12.5, outline: "none" }}
+            />
+            <div style={{ overflowY: "auto" }}>
+              {EMPLOYEE_DIRECTORY.filter((e) => {
+                const q = roleSearch.toLowerCase();
+                return !q || e.name.toLowerCase().includes(q) || e.role.toLowerCase().includes(q) || e.geoLabel.toLowerCase().includes(q);
+              }).slice(0, 60).map((e) => (
+                <button key={e.id} onClick={() => { setEmployeeId(e.id); setRoleMenu(false); setRoleSearch(""); }} style={{ display: "block", width: "100%", textAlign: "left", padding: "9px 16px", fontSize: 12, color: e.id === employeeId ? DASH_C.sky : DASH_C.textDark, fontWeight: e.id === employeeId ? 700 : 500, background: e.id === employeeId ? "rgba(46,139,201,0.08)" : "transparent" }}>
+                  {e.name} <span style={{ color: DASH_C.textMute, fontSize: 10 }}>· {e.role} · {e.geoLabel}</span>
+                  {ROLES[e.role].canPostNotice && <span style={{ marginLeft: 6, fontSize: 9 }}>👑</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Vacancy cascade banner — শুধু তখনই দেখাবে যখন viewer সত্যিই একটা
+          খালি পদ কভার করছে (per-employee, geo মিলিয়ে)। */}
+      {coveredEmployees.length > 0 && (
+        <div style={{ margin: "-10px 18px 0", position: "relative", zIndex: 6, flexShrink: 0 }}>
+          <div style={{ background: "#FFF4E0", border: "1px solid rgba(245,166,35,0.4)", borderRadius: 14, padding: "9px 14px" }}>
+            <div style={{ color: "#8a5a00", fontSize: 11.5, fontWeight: 700 }}>
+              ⚠ Covering: {coveredEmployees.map((e) => `${e.name} (${e.role}, ${e.geoLabel})`).join("; ")}
+            </div>
+            <div style={{ color: "#8a5a00", fontSize: 10, marginTop: 2, opacity: 0.85 }}>These positions are currently unfilled — their duties temporarily route to you so operations don't stop.</div>
+          </div>
+        </div>
+      )}
+
+      {/* ভাসমান target/achievement কার্ড — আগে এটা সবার জন্য একই company-wide
+          "Today's sales" সংখ্যা দেখাতো, যেটা ভুল ছিল। এখন এটা personal:
+          Rangpur-এর ASM তার নিজের district-এর target/achievement দেখবে, RSM
+          তার division-এর, Chairman পুরো company-র — যার যেটা প্রযোজ্য। */}
+      <div style={{ margin: "-26px 18px 0", position: "relative", zIndex: 5, flexShrink: 0 }}>
+        <button onClick={() => setShowSales(!showSales)} style={{ width: "100%", background: DASH_C.card, borderRadius: 18, padding: "14px 18px", boxShadow: "0 8px 26px rgba(30,111,168,0.18)", textAlign: "left" }}>
+          <div className="flex items-center justify-between">
+            <div>
+              <div style={{ color: DASH_C.textMute, fontSize: 11.5 }}>My target — {profile.geoLabel}</div>
+              <div style={{ color: DASH_C.textDark, fontSize: 21, fontWeight: 800, fontFamily: "monospace", marginTop: 2 }}>
+                {showSales ? `৳ ${countUp.toLocaleString()}` : "Tap to view"}
+                {showSales && <span style={{ color: DASH_C.textMute, fontSize: 12, fontWeight: 500 }}> / {profile.target.toLocaleString()}</span>}
+              </div>
+            </div>
+            <div className="flex flex-col items-end gap-1">
+              {/* কাস্টম SVG eye আইকন — emoji এর বদলে, যাতে সব ফোনে একইরকম প্রিমিয়াম দেখায়
+                  এবং tap করার আগে/পরে state অনুযায়ী রঙ বদলে ভিজ্যুয়াল ফিডব্যাক দেয় */}
+              <div style={{
+                width: 28, height: 28, borderRadius: "50%",
+                background: showSales ? `linear-gradient(135deg, ${DASH_C.goldBright}, ${DASH_C.gold})` : "rgba(46,139,201,0.10)",
+                display: "flex", alignItems: "center", justifyContent: "center", transition: "background 0.25s ease",
+              }}>
+                <svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+                  {showSales ? (
+                    <>
+                      <path d="M1 12S5 5 12 5s11 7 11 7-4 7-11 7S1 12 1 12Z" stroke="#fff" strokeWidth="2" strokeLinejoin="round" />
+                      <circle cx="12" cy="12" r="3" fill="#fff" />
+                    </>
+                  ) : (
+                    <>
+                      <path d="M2 12S6 5.5 12 5.5c2 0 3.7.5 5.1 1.2M22 12s-1.4 2.5-4 4.3" stroke={DASH_C.sky} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M9.3 9.3a3 3 0 0 0 4.2 4.2M6.2 7.5C3.6 9.2 2 12 2 12s4 6.5 10 6.5c1 0 2-.2 2.9-.5" stroke={DASH_C.sky} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M3 3l18 18" stroke={DASH_C.sky} strokeWidth="2" strokeLinecap="round" />
+                    </>
+                  )}
+                </svg>
+              </div>
+              <span style={{ background: "rgba(34,160,107,0.12)", color: DASH_C.success, fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999 }}>
+                {Math.round((profile.achieved / profile.target) * 100)}% of target
+              </span>
+            </div>
+          </div>
+          {showSales && (
+            <div style={{ marginTop: 10, height: 6, borderRadius: 999, background: "#EEF1F5", overflow: "hidden" }}>
+              <div style={{
+                height: "100%", borderRadius: 999, width: `${Math.min(100, (profile.achieved / profile.target) * 100)}%`,
+                background: `linear-gradient(90deg, ${DASH_C.gold}, ${DASH_C.goldBright})`, transition: "width 0.8s ease",
+              }} />
+            </div>
+          )}
+        </button>
+      </div>
+
+      {/* Chairman's Announcement slot — Chairman-only upload, visible (read-only) to every designation below.
+          Sits in the static (non-scrolling) top section, same reason as the sales card above.
+          Empty state kept to one slim row (was a tall padded block before) so it doesn't eat
+          the scrollable area's height. Only grows taller once an image is actually uploaded. */}
+      <div style={{ margin: "10px 18px 0", flexShrink: 0 }}>
+        <div style={{ background: DASH_C.card, borderRadius: 16, overflow: "hidden", boxShadow: "0 4px 16px rgba(0,0,0,0.07)" }}>
+          <div className="flex items-center justify-between" style={{ padding: notice ? "10px 14px 8px" : "9px 14px" }}>
+            <span className="flex items-center gap-1.5">
+              <span style={{ fontSize: 13 }}>📢</span>
+              <span style={{ color: DASH_C.textDark, fontSize: 12, fontWeight: 700 }}>Chairman's Notice</span>
+              {!notice && (
+                <span style={{ color: DASH_C.textMute, fontSize: 10 }}>
+                  {currentRoleData.canPostNotice ? "— nothing posted yet" : "— nothing right now"}
+                </span>
+              )}
+            </span>
+            {currentRoleData.canPostNotice ? (
+              <button onClick={() => noticeInputRef.current && noticeInputRef.current.click()} style={{ background: "rgba(212,175,106,0.16)", color: DASH_C.goldDeep, fontSize: 10.5, fontWeight: 700, padding: "4px 10px", borderRadius: 999, flexShrink: 0 }}>
+                {notice ? "Change" : "Upload"}
+              </button>
+            ) : notice ? (
+              <span style={{ color: DASH_C.textMute, fontSize: 9.5, background: "#F0F2F6", padding: "3px 8px", borderRadius: 999, flexShrink: 0 }}>View only</span>
+            ) : null}
+            <input ref={noticeInputRef} type="file" accept="image/*" onChange={handleNoticeUpload} style={{ display: "none" }} />
+          </div>
+          {notice && (
+            <>
+              <img src={notice.url} alt={notice.caption} style={{ width: "100%", maxHeight: 180, objectFit: "cover", display: "block" }} />
+              <div style={{ padding: "8px 14px 12px", color: DASH_C.textMute, fontSize: 10.5 }}>{notice.caption}</div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* স্ক্রোলবডি — এখন শুধু মডিউল গ্রিড, ব্যানার আর স্ট্যাটস স্ক্রল করে; sales কার্ড উপরে স্থির থাকে */}
+      <div style={{ flex: 1, overflowY: "auto", paddingBottom: 92, position: "relative", zIndex: 3 }}>
+        <div style={{ height: 14 }} />
+
+        {/* মডিউল গ্রিড — এখন ক্যাটাগরি অনুযায়ী ভাগ করা (১৭টা মডিউল একসাথে এলোমেলো দেখাতো) */}
+        <div style={{ padding: "18px 14px 0" }}>
+          {(() => {
+            let globalIndex = 0;
+            return CATEGORY_ORDER.map((cat) => {
+              const itemsInCat = visibleModules.filter((m) => m.category === cat);
+              if (itemsInCat.length === 0) return null;
+              return (
+                <div key={cat} style={{ marginBottom: 18 }}>
+                  <div style={{ color: DASH_C.textMute, fontSize: 11, fontWeight: 700, letterSpacing: 0.4, textTransform: "uppercase", margin: "0 6px 10px" }}>{cat}</div>
+                  <div className="grid grid-cols-4 gap-y-4">
+                    {itemsInCat.map((m) => {
+                      const i = globalIndex++;
+                      return (
+                        <button
+                          key={role + m.key}
+                          onClick={() => {
+                            setPressed(m.key);
+                            if (m.key === "complaint") setComplaintBoxOpen(true);
+                            else if (m.key === "dealer") setDealerModuleOpen(true);
+                            else if (m.key === "notify") setNotifyModuleOpen(true);
+                            else setOpenModuleKey(m.key);
+                          }}
+                          onAnimationEnd={() => pressed === m.key && setPressed(null)}
+                          className="flex flex-col items-center gap-1.5"
+                          style={{ background: "transparent", animation: `iconPop 0.45s ease backwards`, animationDelay: `${i * 0.05}s` }}
+                        >
+                          <div style={{
+                            width: 54, height: 54, borderRadius: 17,
+                            background: `linear-gradient(135deg, ${m.colors[0]}, ${m.colors[1]})`,
+                            display: "flex", alignItems: "center", justifyContent: "center",
+                            boxShadow: `0 6px 14px ${m.colors[1]}55`,
+                            position: "relative", overflow: "hidden",
+                            animation: pressed === m.key ? "pressBounce 0.3s ease" : `iconFloat ${2.6 + (i % 4) * 0.5}s ease-in-out infinite`,
+                          }}>
+                            <span style={{ fontSize: 22 }}>{m.icon}</span>
+                            <span style={{
+                              position: "absolute", top: "-30%", left: 0, width: "38%", height: "160%",
+                              background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.5), transparent)",
+                              animation: `shineSweep ${2.6 + (i % 3) * 0.7}s linear infinite`,
+                              animationDelay: `${(i % 5) * 0.4}s`,
+                            }} />
+                          </div>
+                          <span style={{ color: DASH_C.textDark, fontSize: 10.5, fontWeight: 600, textAlign: "center", lineHeight: 1.2 }}>{m.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            });
+          })()}
+          {role !== "Chairman" && (
+            <div style={{ margin: "-4px 6px 12px", fontSize: 10.5, color: DASH_C.textMute }}>
+              Showing {visibleModules.length} of {MODULES.length} modules — scoped to {role}
+            </div>
+          )}
+        </div>
+
+        {/* AI ব্যানার — আগে সবার জন্য একই "Khulna zone" লেখা hardcoded ছিল,
+            এখন designation/geo অনুযায়ী নিজের এলাকার insight দেখাবে। শুধু
+            NSM/AGM/GM/MD/CEO/Chairman-এর insight company-wide comparison,
+            কারণ তারাই একমাত্র সব division একসাথে দেখার অধিকারী। */}
+        <div style={{ margin: "18px 18px 0", animation: "bannerSlide 0.5s ease" }}>
+          <div style={{ borderRadius: 16, padding: "14px 16px", background: `linear-gradient(120deg, ${DASH_C.skyTop}, ${DASH_C.sky} 60%, ${DASH_C.gold})`, color: "#fff" }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700 }}>{profile.insight}</div>
+            <div style={{ fontSize: 10.5, opacity: 0.9, marginTop: 3 }}>
+              {currentRoleData.canPostNotice ? "Full company-wide A–Z visibility — only the Chairman sees every zone at once." : `Scoped to ${profile.geoLabel} only.`}
+            </div>
+          </div>
+        </div>
+
+        {/* কুইক স্ট্যাটস — এখন designation/geo অনুযায়ী personal সংখ্যা:
+            Low stock সরাসরি real myStockAlerts থেকে (dynamic), Pending
+            orders/Due profile থেকে (mock কিন্তু role-specific)। আগে এই
+            তিনটাই সবার জন্য একই flat সংখ্যা ছিল — সেটাই আসল বাগ ছিল। */}
+        <div className="grid grid-cols-3 gap-3" style={{ margin: "14px 18px 0" }}>
+          <RingStat value={String(profile.pendingOrders)} label="Pending orders" tone="#FF8A3D" percent={Math.min(100, profile.pendingOrders * 4)} />
+          <RingStat value={String(myStockAlerts.length)} label="Low stock" tone="#E85D4A" percent={myStockAlerts.length === 0 ? 8 : Math.min(100, myStockAlerts.length * 30)} />
+          <RingStat value={profile.dueLakh.toFixed(1)} label="Due (৳ lakh)" tone="#9B5CFF" percent={Math.min(100, profile.dueLakh * 1.2)} />
+        </div>
+      </div>
+
+      {/* বটম নেভিগেশন */}
+      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 66, background: DASH_C.card, borderTop: "1px solid #E8ECF2", display: "flex", alignItems: "center", justifyContent: "space-around", zIndex: 10 }}>
+        {[
+          { icon: "🏠", label: "Home", active: true },
+          { icon: "📊", label: "Reports" },
+          null,
+          { icon: "📥", label: "Inbox" },
+          { icon: "👤", label: "Profile" },
+        ].map((item, i) =>
+          item === null ? (
+            <div key={i} style={{ width: 56, position: "relative" }}>
+              <button style={{
+                position: "absolute", left: "50%", top: -30, transform: "translateX(-50%)",
+                width: 54, height: 54, borderRadius: "50%",
+                background: `linear-gradient(135deg, ${DASH_C.goldBright}, ${DASH_C.gold} 60%, ${DASH_C.goldDeep})`,
+                display: "flex", alignItems: "center", justifyContent: "center",
+                animation: "plusPulse 2.4s ease-in-out infinite",
+                fontSize: 24, color: "#241a08", fontWeight: "bold"
+              }}>+</button>
+            </div>
+          ) : (
+            <button key={i} className="flex flex-col items-center gap-0.5" style={{ background: "transparent" }}>
+              <span style={{ fontSize: 18, filter: item.active ? "none" : "grayscale(100%) opacity(50%)" }}>{item.icon}</span>
+              <span style={{ fontSize: 9.5, color: item.active ? DASH_C.sky : DASH_C.textMute, fontWeight: item.active ? 700 : 500 }}>{item.label}</span>
+            </button>
+          )
+        )}
+      </div>
+
+      {/* সাইড ড্রয়ার মেনু */}
+      {drawer && (
+        <div onClick={() => setDrawer(false)} style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.38)", zIndex: 80 }} />
+      )}
+      <div style={{
+        position: "absolute", top: 0, bottom: 0, right: 0, width: 274, background: "#fff", zIndex: 90,
+        transform: drawer ? "translateX(0)" : "translateX(105%)", transition: "transform 0.32s cubic-bezier(.2,.8,.3,1)",
+        display: "flex", flexDirection: "column",
+        boxShadow: drawer ? "-12px 0 40px rgba(0,0,0,0.25)" : "none",
+      }}>
+        <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky})`, padding: "44px 18px 18px", position: "relative" }}>
+          <button onClick={() => setDrawer(false)} style={{ position: "absolute", top: 40, right: 14, background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "2px 8px", color: "#fff" }}>✕</button>
+          <div style={{
+            width: 52, height: 52, borderRadius: "50%",
+            background: `linear-gradient(135deg, ${DASH_C.goldBright}, ${DASH_C.gold} 60%, ${DASH_C.goldDeep})`,
+            display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 10,
+          }}>
+            <span style={{ color: "#241a08", fontWeight: 800, fontSize: 15, fontFamily: "Georgia, serif" }}>ABM</span>
+          </div>
+          <div style={{ color: "#fff", fontSize: 15, fontWeight: 700 }}>{currentEmployee.name}</div>
+          <div style={{ color: "rgba(255,255,255,0.85)", fontSize: 11 }}>{role} · {profile.geoLabel}</div>
+        </div>
+        <div style={{ flex: 1, overflowY: "auto", padding: "8px 0" }}>
+          {DRAWER_ITEMS.filter((d) => !d.chairmanOnly || currentRoleData.canPostNotice).map((d) => (
+            <button
+              key={d.label}
+              onClick={() => {
+                if (d.key === "access") { setAccessPanelOpen(true); setDrawer(false); }
+                if (d.key === "vacancy") { setVacancyPanelOpen(true); setDrawer(false); }
+                if (d.key === "accounts") { setAccountsPanelOpen(true); setDrawer(false); }
+              }}
+              className="flex items-center justify-between w-full" style={{ padding: "13px 18px", background: "transparent" }}
+            >
+              <span className="flex items-center gap-3">
+                <span style={{ fontSize: 18 }}>{d.icon}</span>
+                <span style={{ color: DASH_C.textDark, fontSize: 13, fontWeight: 600 }}>{d.label}</span>
+              </span>
+              <span style={{ color: DASH_C.textMute, fontSize: 14 }}>❯</span>
+            </button>
+          ))}
+        </div>
+        {/* লগআউট বাটন যা আবার লগইন পেজে ফিরিয়ে আনবে */}
+        <button onClick={onLogout} className="flex items-center gap-3 w-full" style={{ padding: "15px 18px", borderTop: "1px solid #EEF1F5", background: "transparent" }}>
+          <span style={{ fontSize: 18 }}>🚪</span>
+          <span style={{ color: DASH_C.danger, fontSize: 13, fontWeight: 700 }}>Logout</span>
+        </button>
+      </div>
+
+      {/* ================= Complaint Box মোডাল =================
+          Chairman-এর নিচে যে কেউ (SR থেকে CEO) সরাসরি Chairman-কে অভিযোগ/
+          রিকোয়েস্ট পাঠাতে পারবে। Chairman শুধু একটাই ইনবক্সে সব দেখবে +
+          Resolve করতে পারবে। অন্য সবাই শুধু নিজের ফর্ম জমা দিতে পারবে,
+          অন্যদের অভিযোগ পড়তে পারবে না — এটাই আসল প্রাইভেসির জায়গা। */}
+      {complaintBoxOpen && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 95, background: "rgba(0,0,0,0.4)" }} onClick={() => setComplaintBoxOpen(false)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "82%",
+              background: DASH_C.bgBody, borderRadius: "22px 22px 0 0", display: "flex", flexDirection: "column",
+              boxShadow: "0 -12px 40px rgba(0,0,0,0.3)", animation: "riseIn 0.3s ease",
+            }}
+          >
+            <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky})`, padding: "16px 18px", borderRadius: "22px 22px 0 0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span className="flex items-center gap-2">
+                <span style={{ fontSize: 16 }}>📮</span>
+                <span style={{ color: "#fff", fontSize: 14.5, fontWeight: 700 }}>
+                  {currentRoleData.canPostNotice ? "Complaint Box — Inbox" : "Complaint Box"}
+                </span>
+              </span>
+              <button onClick={() => setComplaintBoxOpen(false)} style={{ background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "2px 8px", color: "#fff" }}>✕</button>
+            </div>
+
+            <div style={{ flex: 1, overflowY: "auto", padding: 18 }}>
+              {currentRoleData.canPostNotice ? (
+                // ---- Chairman view: full inbox from every designation ----
+                <>
+                  <div style={{ color: DASH_C.textMute, fontSize: 11.5, marginBottom: 12 }}>
+                    {complaints.filter((c) => c.status === "Open").length} open · {complaints.length} total — from all designations, SR to CEO
+                  </div>
+                  {complaints.length === 0 && (
+                    <div style={{ color: DASH_C.textMute, fontSize: 12, textAlign: "center", marginTop: 30 }}>No complaints submitted yet.</div>
+                  )}
+                  {complaints.map((c) => (
+                    <div key={c.id} style={{ background: DASH_C.card, borderRadius: 14, padding: "12px 14px", marginBottom: 10, boxShadow: "0 3px 10px rgba(0,0,0,0.05)" }}>
+                      <div className="flex items-center justify-between">
+                        <span style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{c.subject}</span>
+                        <span style={{ fontSize: 9.5, fontWeight: 700, color: c.status === "Open" ? DASH_C.danger : DASH_C.success, background: c.status === "Open" ? "rgba(226,74,59,0.1)" : "rgba(34,160,107,0.1)", padding: "2px 8px", borderRadius: 999 }}>{c.status}</span>
+                      </div>
+                      <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 4 }}>{c.message}</div>
+                      <div className="flex items-center justify-between" style={{ marginTop: 8 }}>
+                        <span style={{ color: DASH_C.textMute, fontSize: 10 }}>{c.anonymous ? "Anonymous" : c.fromName} · {c.fromRole}</span>
+                        <button onClick={() => resolveComplaint(c.id)} style={{ fontSize: 10, fontWeight: 700, color: DASH_C.sky, background: "rgba(46,139,201,0.08)", padding: "4px 10px", borderRadius: 999 }}>
+                          Mark {c.status === "Open" ? "Resolved" : "Open"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              ) : (
+                // ---- Everyone else: private submit form (can't see others' complaints) ----
+                <>
+                  <div style={{ color: DASH_C.textMute, fontSize: 11.5, marginBottom: 12 }}>
+                    Goes straight to the Chairman. Only they can read it — not your manager, not anyone else.
+                  </div>
+                  <div style={{ background: DASH_C.card, borderRadius: 14, padding: 14 }}>
+                    <input
+                      value={cbSubject} onChange={(e) => setCbSubject(e.target.value)} placeholder="Subject"
+                      style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 12px", fontSize: 12.5, marginBottom: 8, color: DASH_C.textDark }}
+                    />
+                    <textarea
+                      value={cbMessage} onChange={(e) => setCbMessage(e.target.value)} placeholder="Describe your complaint or request…" rows={4}
+                      style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 12px", fontSize: 12.5, resize: "none", color: DASH_C.textDark }}
+                    />
+                    <label className="flex items-center gap-2" style={{ marginTop: 10, fontSize: 11.5, color: DASH_C.textMute }}>
+                      <input type="checkbox" checked={cbAnonymous} onChange={(e) => setCbAnonymous(e.target.checked)} />
+                      Send anonymously (Chairman won't see your name)
+                    </label>
+                    {cbSubmitted && <div style={{ color: DASH_C.success, fontSize: 11.5, marginTop: 8 }}>✓ Sent to the Chairman.</div>}
+                    <button
+                      onClick={submitComplaint}
+                      disabled={!cbSubject.trim() || !cbMessage.trim()}
+                      style={{ marginTop: 10, width: "100%", background: DASH_C.sky, color: "#fff", borderRadius: 10, padding: "10px 0", fontSize: 13, fontWeight: 700, opacity: (!cbSubject.trim() || !cbMessage.trim()) ? 0.5 : 1 }}
+                    >
+                      Submit to Chairman
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= My Access & Data Scope মোডাল =================
+          এটাই designation-wise access rule-টা tangible ভাবে দেখানোর জায়গা:
+          শুধু "কোন মডিউল দেখা যায়" না, বরং "কেন" আর "কতটুকু ডেটা" — যাতে
+          প্রতিটা লেভেল নিজের boundary স্পষ্টভাবে বুঝতে পারে। */}
+      {accessPanelOpen && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 95, background: "rgba(0,0,0,0.4)" }} onClick={() => setAccessPanelOpen(false)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "85%",
+              background: DASH_C.bgBody, borderRadius: "22px 22px 0 0", display: "flex", flexDirection: "column",
+              boxShadow: "0 -12px 40px rgba(0,0,0,0.3)", animation: "riseIn 0.3s ease",
+            }}
+          >
+            <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky})`, padding: "16px 18px", borderRadius: "22px 22px 0 0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span className="flex items-center gap-2">
+                <span style={{ fontSize: 16 }}>🔐</span>
+                <span style={{ color: "#fff", fontSize: 14.5, fontWeight: 700 }}>My Access &amp; Data Scope</span>
+              </span>
+              <button onClick={() => setAccessPanelOpen(false)} style={{ background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "2px 8px", color: "#fff" }}>✕</button>
+            </div>
+
+            <div style={{ flex: 1, overflowY: "auto", padding: 18 }}>
+              <div style={{ background: "rgba(46,139,201,0.08)", borderRadius: 12, padding: "10px 14px", marginBottom: 14 }}>
+                <div style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{role} · {profile.geoLabel}</div>
+                <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 3 }}>
+                  Anything you enter (orders, attendance, requests) automatically rolls up to your reporting chain within this zone. You never see data outside it.
+                </div>
+                {coveredEmployees.length > 0 && (
+                  <div style={{ color: "#8a5a00", fontSize: 11, marginTop: 6, fontWeight: 600 }}>
+                    ⚠ Also covering: {coveredEmployees.map((e) => `${e.name} (${e.role})`).join(", ")} (currently vacant)
+                  </div>
+                )}
+              </div>
+
+              {CATEGORY_ORDER.map((cat) => {
+                const items = visibleModules.filter((m) => m.category === cat);
+                if (items.length === 0) return null;
+                return (
+                  <div key={cat} style={{ marginBottom: 14 }}>
+                    <div style={{ color: DASH_C.textMute, fontSize: 10.5, fontWeight: 700, letterSpacing: 0.4, textTransform: "uppercase", margin: "0 2px 8px" }}>{cat}</div>
+                    {items.map((m) => (
+                      <div key={m.key} className="flex items-start gap-2.5" style={{ background: DASH_C.card, borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
+                        <span style={{ fontSize: 16 }}>{m.icon}</span>
+                        <div>
+                          <div style={{ color: DASH_C.textDark, fontSize: 12, fontWeight: 700 }}>{m.label}</div>
+                          <div style={{ color: DASH_C.textMute, fontSize: 10.5, marginTop: 2 }}>
+                            {MODULE_SCOPE_NOTES[m.key] || `Data limited to: ${profile.geoLabel}`}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+
+              <div style={{ margin: "6px 6px 14px", fontSize: 10.5, color: DASH_C.textMute }}>
+                {MODULES.length - visibleModules.length} module(s) not shown at all for {role} — hidden entirely rather than shown empty.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= Dealers & Stock মোডাল =================
+          এটাই dealer stock দেখার real জায়গা — dashboard-এ না। শুধু
+          "dealer" module access থাকা designation (ASM+) এটা খুলতে পারবে,
+          আর নিজের geo scope অনুযায়ী ফিল্টার হবে (national role হলে
+          দেশের সব dealer, ASM হলে শুধু নিজের জেলার)। */}
+      {dealerModuleOpen && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 95, background: "rgba(0,0,0,0.4)" }} onClick={() => setDealerModuleOpen(false)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "85%",
+              background: DASH_C.bgBody, borderRadius: "22px 22px 0 0", display: "flex", flexDirection: "column",
+              boxShadow: "0 -12px 40px rgba(0,0,0,0.3)", animation: "riseIn 0.3s ease",
+            }}
+          >
+            <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky})`, padding: "16px 18px", borderRadius: "22px 22px 0 0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span className="flex items-center gap-2">
+                <span style={{ fontSize: 16 }}>🏪</span>
+                <span style={{ color: "#fff", fontSize: 14.5, fontWeight: 700 }}>Dealers &amp; Stock</span>
+              </span>
+              <button onClick={() => setDealerModuleOpen(false)} style={{ background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "2px 8px", color: "#fff" }}>✕</button>
+            </div>
+            <div style={{ flex: 1, overflowY: "auto", padding: 18 }}>
+              {/* ডিলার নিজে যেসব অর্ডার দিয়েছে (Dealer Login দিয়ে), সেগুলো এখানে
+                  approve/reject করা যাবে — এটাই "ডিলার অর্ডার দেবে, ASM approve
+                  করবে" এর বাস্তবায়ন। */}
+              {(() => {
+                const myDealerIds = myDealers.map((d) => d.id);
+                const pendingForMe = dealerOrders.filter((o) => o.status === "Pending" && myDealerIds.includes(o.dealerId));
+                if (pendingForMe.length === 0) return null;
+                return (
+                  <div style={{ marginBottom: 16 }}>
+                    <div style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>
+                      Pending dealer orders ({pendingForMe.length})
+                    </div>
+                    {pendingForMe.map((o) => {
+                      const dealer = DEALER_STOCK.find((d) => d.id === o.dealerId);
+                      return (
+                        <div key={o.id} style={{ background: "rgba(245,166,35,0.08)", border: `1px solid rgba(245,166,35,0.3)`, borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
+                          <div style={{ color: DASH_C.textDark, fontSize: 12, fontWeight: 700 }}>{dealer ? dealer.name : o.dealerId}</div>
+                          <div style={{ color: DASH_C.textMute, fontSize: 11, marginTop: 2 }}>{o.product} × {o.qty}</div>
+                          <div className="flex gap-2" style={{ marginTop: 8 }}>
+                            <button
+                              onClick={() => setDealerOrders((prev) => prev.map((x) => (x.id === o.id ? { ...x, status: "Approved" } : x)))}
+                              style={{ flex: 1, background: DASH_C.success, color: "#fff", fontSize: 11, fontWeight: 700, borderRadius: 8, padding: "6px 0" }}
+                            >
+                              Approve
+                            </button>
+                            <button
+                              onClick={() => setDealerOrders((prev) => prev.map((x) => (x.id === o.id ? { ...x, status: "Rejected" } : x)))}
+                              style={{ flex: 1, background: "transparent", border: `1px solid ${DASH_C.danger}`, color: DASH_C.danger, fontSize: 11, fontWeight: 700, borderRadius: 8, padding: "6px 0" }}
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              <div style={{ color: DASH_C.textMute, fontSize: 11.5, marginBottom: 12 }}>
+                {myDealers.length} dealer(s) — {profile.geoLabel}
+              </div>
+              {myDealers.length === 0 && (
+                <div style={{ color: DASH_C.textMute, fontSize: 12, textAlign: "center", marginTop: 30 }}>No dealers mapped to this territory yet.</div>
+              )}
+              {myDealers.map((d) => (
+                <div key={d.id} style={{ background: DASH_C.card, borderRadius: 14, padding: "12px 14px", marginBottom: 10, boxShadow: "0 3px 10px rgba(0,0,0,0.05)" }}>
+                  <div style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{d.name}</div>
+                  <div style={{ color: DASH_C.textMute, fontSize: 10, marginTop: 1 }}>{d.district} district, {d.division} division</div>
+                  {d.products.map((p) => {
+                    const low = p.qty <= p.reorderAt;
+                    return (
+                      <div key={p.name} className="flex items-center justify-between" style={{ marginTop: 8 }}>
+                        <span style={{ color: DASH_C.textDark, fontSize: 11.5 }}>{p.name}</span>
+                        <div className="flex items-center gap-2">
+                          <span style={{ color: low ? DASH_C.danger : DASH_C.success, fontSize: 11.5, fontWeight: 700 }}>{p.qty} left</span>
+                          {low && (
+                            <button
+                              onClick={() => {
+                                setReorderConfirm(`${p.name} for ${d.name}`);
+                                setTimeout(() => setReorderConfirm(null), 3000);
+                              }}
+                              style={{ fontSize: 10, fontWeight: 700, color: "#fff", background: DASH_C.danger, padding: "4px 10px", borderRadius: 999 }}
+                            >
+                              Reorder
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+              {reorderConfirm && (
+                <div style={{ background: "rgba(34,160,107,0.1)", color: DASH_C.success, fontSize: 11.5, borderRadius: 10, padding: "8px 12px", marginTop: 4 }}>
+                  ✓ Reorder request sent for {reorderConfirm}.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= Notifications মোডাল =================
+          সবার জন্য (SR থেকে NSM/Chairman পর্যন্ত) — dealer stock shortage
+          হলে যার এলাকায় হয়েছে, geo scope অনুযায়ী তার কাছেই alert যাবে।
+          SR নিজে dealer module চালাতে না পারলেও, তার নিজের জেলার dealer
+          শর্টেজে পড়লে সেটা এখানে দেখতে পাবে — এটাই আপনার "SR থেকে NSM
+          পর্যন্ত alert" এর বাস্তবায়ন। */}
+      {notifyModuleOpen && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 95, background: "rgba(0,0,0,0.4)" }} onClick={() => setNotifyModuleOpen(false)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "85%",
+              background: DASH_C.bgBody, borderRadius: "22px 22px 0 0", display: "flex", flexDirection: "column",
+              boxShadow: "0 -12px 40px rgba(0,0,0,0.3)", animation: "riseIn 0.3s ease",
+            }}
+          >
+            <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky})`, padding: "16px 18px", borderRadius: "22px 22px 0 0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span className="flex items-center gap-2">
+                <span style={{ fontSize: 16 }}>🔔</span>
+                <span style={{ color: "#fff", fontSize: 14.5, fontWeight: 700 }}>Notifications</span>
+              </span>
+              <button onClick={() => setNotifyModuleOpen(false)} style={{ background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "2px 8px", color: "#fff" }}>✕</button>
+            </div>
+            <div style={{ flex: 1, overflowY: "auto", padding: 18 }}>
+              <div style={{ color: DASH_C.textMute, fontSize: 11.5, marginBottom: 12 }}>
+                {myStockAlerts.length} stock alert(s) — {profile.geoLabel}
+              </div>
+              {myStockAlerts.length === 0 && (
+                <div style={{ color: DASH_C.textMute, fontSize: 12, textAlign: "center", marginTop: 30 }}>No stock shortages in your area right now. ✓</div>
+              )}
+              {myStockAlerts.map(({ dealer, product }, i) => (
+                <div key={i} className="flex items-start gap-2.5" style={{ background: DASH_C.card, borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
+                  <span style={{ fontSize: 16 }}>⚠️</span>
+                  <div>
+                    <div style={{ color: DASH_C.textDark, fontSize: 12, fontWeight: 700 }}>{product.name} low at {dealer.name}</div>
+                    <div style={{ color: DASH_C.textMute, fontSize: 10.5, marginTop: 2 }}>
+                      {product.qty} left (reorder level: {product.reorderAt}) · {dealer.district}, {dealer.division}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= Vacant Positions মোডাল (Chairman-only) =================
+          এখন per-employee: নির্দিষ্ট মানুষকে vacant মার্ক করা যায় (চাকরিচ্যুত/
+          absence/এখনো নিয়োগ হয়নি), শুধু tier-wide global টগল না। তাই
+          "শুধু Rangpur-এর ASM vacant, Khulna-র ASM না" — এই নির্দিষ্টতা কাজ করে।
+          Coverage geo মিলিয়ে বের হয় — একই lineage-এর উপরের ভরা মানুষটাই কভার করে। */}
+      {vacancyPanelOpen && currentRoleData.canPostNotice && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 95, background: "rgba(0,0,0,0.4)" }} onClick={() => setVacancyPanelOpen(false)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "85%",
+              background: DASH_C.bgBody, borderRadius: "22px 22px 0 0", display: "flex", flexDirection: "column",
+              boxShadow: "0 -12px 40px rgba(0,0,0,0.3)", animation: "riseIn 0.3s ease",
+            }}
+          >
+            <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky})`, padding: "16px 18px", borderRadius: "22px 22px 0 0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span className="flex items-center gap-2">
+                <span style={{ fontSize: 16 }}>🪑</span>
+                <span style={{ color: "#fff", fontSize: 14.5, fontWeight: 700 }}>Vacant Positions</span>
+              </span>
+              <button onClick={() => setVacancyPanelOpen(false)} style={{ background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "2px 8px", color: "#fff" }}>✕</button>
+            </div>
+            <div style={{ flex: 1, overflowY: "auto", padding: 18 }}>
+              <div style={{ color: DASH_C.textMute, fontSize: 11.5, marginBottom: 10 }}>
+                Mark a specific person vacant (terminated, absent, or not yet hired). Their duties route to whichever filled person above them covers that same area — not the whole tier everywhere, just that person's territory.
+              </div>
+              <input
+                value={vacancySearch} onChange={(e) => setVacancySearch(e.target.value)} placeholder="Search name, role, or district…"
+                style={{ width: "100%", border: "1px solid #E5E9F0", borderRadius: 10, padding: "9px 12px", fontSize: 12.5, marginBottom: 12 }}
+              />
+              {vacantEmployeeIds.size > 0 && !vacancySearch && (
+                <div style={{ color: "#8a5a00", fontSize: 10.5, fontWeight: 700, marginBottom: 6 }}>Currently vacant ({vacantEmployeeIds.size}):</div>
+              )}
+              {vacantEmployeeIds.size === 0 && !vacancySearch && (
+                <div style={{ color: DASH_C.textMute, fontSize: 12, textAlign: "center", marginTop: 20 }}>
+                  No one is currently marked vacant. Type a name, role, or district above to find someone and mark them vacant.
+                </div>
+              )}
+              {EMPLOYEE_DIRECTORY.filter((e) => {
+                if (e.role === "Chairman") return false;
+                const q = vacancySearch.toLowerCase();
+                if (q) return e.name.toLowerCase().includes(q) || e.role.toLowerCase().includes(q) || e.geoLabel.toLowerCase().includes(q);
+                return vacantEmployeeIds.has(e.id); // সার্চ খালি থাকলে ডিফল্টে শুধু already-vacant গুলো দেখাও, ২০০+ স্ক্রল না করিয়ে
+              }).slice(0, 100).map((emp) => {
+                const isVacant = vacantEmployeeIds.has(emp.id);
+                const coveringPerson = isVacant ? findCoveringEmployee(emp, vacantEmployeeIds) : null;
+                return (
+                  <div key={emp.id} style={{ background: DASH_C.card, borderRadius: 14, padding: "12px 14px", marginBottom: 8, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <div>
+                      <div style={{ color: DASH_C.textDark, fontSize: 13, fontWeight: 700 }}>{emp.name}</div>
+                      <div style={{ color: DASH_C.textMute, fontSize: 10, marginTop: 1 }}>{emp.role} · {emp.geoLabel}</div>
+                      {isVacant ? (
+                        <div style={{ color: "#8a5a00", fontSize: 10.5, marginTop: 2 }}>Vacant — covered by {coveringPerson?.name} ({coveringPerson?.role})</div>
+                      ) : (
+                        <div style={{ color: DASH_C.success, fontSize: 10.5, marginTop: 2 }}>Filled</div>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => toggleVacant(emp.id)}
+                      style={{
+                        width: 46, height: 26, borderRadius: 999, position: "relative",
+                        background: isVacant ? "#F5A623" : "#D8DEE7", transition: "background 0.2s ease", flexShrink: 0,
+                      }}
+                    >
+                      <div style={{
+                        position: "absolute", top: 3, left: isVacant ? 23 : 3, width: 20, height: 20, borderRadius: "50%",
+                        background: "#fff", transition: "left 0.2s ease", boxShadow: "0 1px 4px rgba(0,0,0,0.3)",
+                      }} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {openModuleKey && (
+        <GenericModuleScreen
+          moduleKey={openModuleKey}
+          moduleData={moduleData}
+          setModuleData={setModuleData}
+          profile={profile}
+          gpsTracking={gpsTracking}
+          setGpsTracking={setGpsTracking}
+          onClose={() => setOpenModuleKey(null)}
+        />
+      )}
+
+      {/* ================= Account & Access Control মোডাল (Chairman-only) =================
+          "Admin jeno sobar password ar access e full control pay" এর বাস্তবায়ন —
+          Chairman এখান থেকে যেকোনো account-এর PIN reset করতে পারবে (পুরনোটা
+          কাজ করা বন্ধ হয়ে যাবে), আর device lockout হলে ম্যানুয়ালি unlock
+          করতে পারবে। */}
+      {accountsPanelOpen && currentRoleData.canPostNotice && (
+        <div style={{ position: "absolute", inset: 0, zIndex: 95, background: "rgba(0,0,0,0.4)" }} onClick={() => { setAccountsPanelOpen(false); setJustResetPin(null); }}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "85%",
+              background: DASH_C.bgBody, borderRadius: "22px 22px 0 0", display: "flex", flexDirection: "column",
+              boxShadow: "0 -12px 40px rgba(0,0,0,0.3)", animation: "riseIn 0.3s ease",
+            }}
+          >
+            <div style={{ background: `linear-gradient(160deg, ${DASH_C.skyTop}, ${DASH_C.sky})`, padding: "16px 18px", borderRadius: "22px 22px 0 0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span className="flex items-center gap-2">
+                <span style={{ fontSize: 16 }}>🔑</span>
+                <span style={{ color: "#fff", fontSize: 14.5, fontWeight: 700 }}>Account &amp; Access Control</span>
+              </span>
+              <button onClick={() => { setAccountsPanelOpen(false); setJustResetPin(null); }} style={{ background: "rgba(255,255,255,0.18)", borderRadius: 8, padding: "2px 8px", color: "#fff" }}>✕</button>
+            </div>
+            <div style={{ flex: 1, overflowY: "auto", padding: 18 }}>
+              <div style={{ color: DASH_C.textMute, fontSize: 11.5, marginBottom: 12 }}>
+                Only the Chairman can see this. Resetting a PIN here immediately invalidates the old one.
+              </div>
+
+              {/* Device lockout status */}
+              <div style={{ background: deviceLocked ? "#FFF4E0" : "rgba(34,160,107,0.08)", border: `1px solid ${deviceLocked ? "rgba(245,166,35,0.4)" : "rgba(34,160,107,0.25)"}`, borderRadius: 12, padding: "10px 14px", marginBottom: 14 }}>
+                <div style={{ color: deviceLocked ? "#8a5a00" : DASH_C.success, fontSize: 12, fontWeight: 700 }}>
+                  {deviceLocked ? "🔒 This device is currently locked (3 failed PIN attempts)" : "✓ No device lockouts right now"}
+                </div>
+                {deviceLocked && (
+                  <button
+                    onClick={() => { setDeviceLocked(false); setFailedAttempts(0); }}
+                    style={{ marginTop: 8, fontSize: 10.5, fontWeight: 700, color: "#fff", background: "#8a5a00", padding: "5px 12px", borderRadius: 8 }}
+                  >
+                    Unlock now
+                  </button>
+                )}
+              </div>
+
+              {justResetPin && (
+                <div style={{ background: "rgba(46,139,201,0.1)", borderRadius: 12, padding: "10px 14px", marginBottom: 14 }}>
+                  <div style={{ color: DASH_C.textDark, fontSize: 12, fontWeight: 700 }}>New PIN for {justResetPin.employeeName}:</div>
+                  <div style={{ color: DASH_C.sky, fontSize: 20, fontWeight: 800, fontFamily: "monospace", marginTop: 4, letterSpacing: 3 }}>{justResetPin.newPin}</div>
+                  <div style={{ color: DASH_C.textMute, fontSize: 10, marginTop: 4 }}>Share this securely — it won't be shown again here.</div>
+                </div>
+              )}
+
+              <div style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>Staff login accounts ({Object.keys(demoUsers).length})</div>
+              {Object.entries(demoUsers).map(([pin, { employeeId }]) => {
+                const emp = EMPLOYEE_DIRECTORY.find((e) => e.id === employeeId);
+                if (!emp) return null;
+                return (
+                  <div key={pin} style={{ background: DASH_C.card, borderRadius: 14, padding: "12px 14px", marginBottom: 10, boxShadow: "0 3px 10px rgba(0,0,0,0.05)" }}>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div style={{ color: DASH_C.textDark, fontSize: 12.5, fontWeight: 700 }}>{emp.name}</div>
+                        <div style={{ color: DASH_C.textMute, fontSize: 10.5, marginTop: 1 }}>{emp.role} · {emp.geoLabel}</div>
+                      </div>
+                      <button
+                        onClick={() => resetPin(pin)}
+                        style={{ fontSize: 10.5, fontWeight: 700, color: DASH_C.sky, background: "rgba(46,139,201,0.08)", padding: "6px 12px", borderRadius: 8, flexShrink: 0 }}
+                      >
+                        Reset PIN
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              <div style={{ color: DASH_C.textMute, fontSize: 10, marginTop: 6 }}>
+                Only the 4 demo login accounts have individual PINs right now — the other {EMPLOYEE_DIRECTORY.length - Object.keys(demoUsers).length} directory entries get real accounts once HR onboarding is wired in.
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
